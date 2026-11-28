@@ -278,6 +278,7 @@ def oracle_asks(cs):
     import oracle
     import shutil
     why = oracle.available() or (None if shutil.which("faketime") else "no faketime (brew install libfaketime)")
+    why = why or oracle.clock_agrees()   # a faketime that moves no clock would bring the machine clock's answers back
     if why:
         raise SystemExit(f"the asks of these messages are not in {ASKS_PATH} and the oracle cannot run: {why}")
     by = collections.defaultdict(list)

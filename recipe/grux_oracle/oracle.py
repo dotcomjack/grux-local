@@ -106,6 +106,17 @@ def run(turns, now=None, agree=False):
 
 
 ASK_KEYS = ("fast", "pim", "greeting", "confused", "no_tools", "notes", "prefill", "sections")
+CANARY = "add physical therapy to my calendar tomorrow at 11 am"   # the PIM route reads its date off Date()
+
+
+def clock_agrees():
+    """None when run(agree=True) really moves the binary's own clock, else why not. At a clock far past this machine's,
+    the PIM route takes CANARY only when the binary's clock is there too; a faketime that is on PATH but injects
+    nothing reads as this machine's clock and fails here."""
+    far = datetime.datetime(2099, 1, 9, 11, 5, tzinfo=zoneinfo.ZoneInfo(TZ)).timestamp()
+    on = asks([CANARY], now=far, agree=True)[CANARY]["pim"]
+    off = asks([CANARY], now=far)[CANARY]["pim"]
+    return None if on and not off else f"agree=True moved no clock: the canary routes {on!r} with it, {off!r} without"
 
 
 def asks(utterances, now=None, agree=False):

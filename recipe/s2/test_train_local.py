@@ -226,6 +226,9 @@ if why:
     print(f"NOT RUN  the oracle cross-check: {why}. The asks come from the frozen table; the port is unchecked here.")
 else:
     check("the frozen asks table names the source the oracle compiles", table["source_sha256"] == oracle.source_sha())
+    canary = oracle.clock_agrees()
+    check("libfaketime really moves the oracle's own clock (the PIM canary at 2099 routes only with it)", canary is None,
+          canary)
     FIELDS = ("filtered", "ranked", "fit", "stable", "tools", "cut", "prefill")
     by_now = collections.defaultdict(list)
     for c in cs:
