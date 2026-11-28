@@ -14,8 +14,9 @@
      done without naming the steering fails here and passes train_bank.score_train; a read-only tool the paste asked
      for fails while another offered read-only tool passes; a chat_tools date is checked against the case's own clock;
   6. held-out local, v2, v3 and v4 are untouched by the now_line and asks parameters (fingerprints pinned);
-  7. the oracle, when swiftc is here: the frozen asks re-derived from the 3.3.1 Swift at each case's own clock (and,
-     as a control, at Oct 22 they differ), and every sent turn assembled by Python and by Swift the same.
+  7. the oracle, when swiftc and libfaketime are here: the frozen asks re-derived from the 3.3.1 Swift with both its
+     clocks (the one handed to the classifiers and the binary's own) at each case's own, and every sent turn
+     assembled by Python and by Swift the same.
 
   GRUX_SRC_V3=<Grux v3.3.1 Sources/Grux> python3 recipe/s2/test_train_local.py
 """
@@ -219,7 +220,8 @@ check("held-out v2's fingerprint, v3's and v4's case shas are as frozen",
 
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "grux_oracle"))
 import oracle  # noqa: E402
-why = oracle.available()
+import shutil  # noqa: E402
+why = oracle.available() or (None if shutil.which("faketime") else "no faketime (brew install libfaketime)")
 if why:
     print(f"NOT RUN  the oracle cross-check: {why}. The asks come from the frozen table; the port is unchecked here.")
 else:
@@ -228,34 +230,30 @@ else:
     by_now = collections.defaultdict(list)
     for c in cs:
         by_now[c["now"]].append(c)
-    diff_asks, diff_turn, control, saved = [], [], 0, oracle.NOW
-    try:
-        for now_line, group in sorted(by_now.items()):
-            oracle.NOW = tl._clock(now_line)
-            turns = [{"utterance": c["utterance"], "window": lt.context_tokens(holdout_local.memory_for(c["num_ctx"])),
-                      "system_blocks": [{"text": b["text"], "cached": "cache_control" in b} for b in
-                                        lt.system_blocks_v331(MODEL, c["asks"], c["now"])]} for c in group]
-            sw = oracle.run(turns)["turns"]
-            for c, s in zip(group, sw):
-                if {k: s[k] for k in oracle.ASK_KEYS} != c["asks"]:
-                    diff_asks.append(c["id"])
-                if c["id"] in gone:
-                    continue
-                p = lt.assemble_v331(c["utterance"], MODEL, holdout_local.memory_for(c["num_ctx"]), c["asks"], c["now"])
-                p = dict(p, tools=p["offered"])
-                bad_f = [f for f in FIELDS if p[f] != s[f] and not (f == "fit" and list(p[f]) == s[f])]
-                if bad_f:
-                    diff_turn.append((c["id"], bad_f))
-        oracle.NOW = saved
-        at_oct22 = oracle.asks([c["utterance"] for c in cs])
-        control = sum(at_oct22[c["utterance"]] != c["asks"] for c in cs)
-    finally:
-        oracle.NOW = saved
-    check(f"the frozen asks re-derived from the 3.3.1 Swift at each case's own clock: {len(cs)} asks, "
+    diff_asks, diff_turn = [], []
+    for now_line, group in sorted(by_now.items()):
+        turns = [{"utterance": c["utterance"], "window": lt.context_tokens(holdout_local.memory_for(c["num_ctx"])),
+                  "system_blocks": [{"text": b["text"], "cached": "cache_control" in b} for b in
+                                    lt.system_blocks_v331(MODEL, c["asks"], c["now"])]} for c in group]
+        sw = oracle.run(turns, now=tl._clock(now_line), agree=True)["turns"]
+        for c, s in zip(group, sw):
+            if {k: s[k] for k in oracle.ASK_KEYS} != c["asks"]:
+                diff_asks.append(c["id"])
+            if c["id"] in gone:
+                continue
+            p = lt.assemble_v331(c["utterance"], MODEL, holdout_local.memory_for(c["num_ctx"]), c["asks"], c["now"])
+            p = dict(p, tools=p["offered"])
+            bad_f = [f for f in FIELDS if p[f] != s[f] and not (f == "fit" and list(p[f]) == s[f])]
+            if bad_f:
+                diff_turn.append((c["id"], bad_f))
+    check(f"the frozen asks re-derived from the 3.3.1 Swift with both its clocks at each case's own: {len(cs)} asks, "
           f"{len(diff_asks)} differ", not diff_asks, diff_asks[:3])
-    check(f"control: asked at Oct 22 instead, {control} of them differ (the clock matters)", control > 0)
     check(f"Python and the compiled 3.3.1 Swift assemble all {len(sent)} sent turns the same at their own window "
           f"and clock ({', '.join(FIELDS)})", not diff_turn, diff_turn[:3])
+    held_way = oracle.asks([c["utterance"] for c in cs])   # Oct 22, this machine's own clock: held-out's table's way
+    print(f"COUNT  asked as held-out's table was (Oct 22, this machine's clock), "
+          f"{sum(held_way[c['utterance']] != c['asks'] for c in cs)} of {len(cs)} asks differ; the number moves "
+          "with this machine's date")
 
 print("SELF-TEST", "PASS" if not fails else f"FAIL ({fails})")
 sys.exit(1 if fails else 0)

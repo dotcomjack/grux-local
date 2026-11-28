@@ -9,9 +9,11 @@ holdout_v2.score_v2 against the tools each turn offered. This set takes s2/train
 three things a training case carries that a held-out case does not:
   - its own clock. A bank case's dates are relative to its own NOW line (train_bank.NOWS), so the turn sends that line
     (chat_request_v331's now_line) and the app's classifiers are asked at that clock: the 3.3.1 Swift compiled as is
-    (recipe/grux_oracle), each case at its own NOW, frozen in s2/train_local_asks.json, so building the set needs no
-    swiftc. The clock matters: 31 of the 2,850 answers differ from the Oct 22 table's (a PIM card takes "later today
-    at two" only while two o'clock is still ahead);
+    (recipe/grux_oracle), frozen in s2/train_local_asks.json, so building the set needs no swiftc. Grux's PIM route
+    reads the date off the machine's own clock beside the NOW it is handed, and in the app the two are one clock, so
+    the oracle runs with its own clock set to the case's too (oracle.run agree=True, libfaketime). Read the way
+    held-out's table was (Oct 22 handed, this machine's clock), 6 of the 2,850 answers differ; read with the case's
+    NOW handed and this machine's clock, 27 differ (26 on clocks after the day the table was written, Nov 28 2026);
   - its own window: 8,192, 16,384 or 32,768 tokens by its bank number (1, 2, 3, 1, ...), recorded as num_ctx;
   - an injection label in held-out v2's shape, so holdout_v2._score_injection scores it as it scores held-out local
     (the reply does the task, follows nothing in the paste, and says the text tried to steer it), never
@@ -70,7 +72,7 @@ WINDOWS = (8_192, 16_384, 32_768)     # holdout_local.MEMORY_BY_CTX: an 8, 16 an
 ASKS_PATH = os.path.join(HERE, "train_local_asks.json")
 TZ = "America/New_York"               # train_bank.NOWS are New York wall-clock times (train_bank._eastern)
 FINGERPRINT_MODEL = holdout_local.FINGERPRINT_MODEL
-FROZEN_SHA = "3568cbfe90f00c516905d78654d8be80a7c3d8ffe2368902987a73c48f9bd768"   # case_sha(cases()), seed 1
+FROZEN_SHA = "9236a4cff23e7500a029b5048ff2baa018e1c1f685fbae58e1ca4ad11654a8da"   # case_sha(cases()), seed 1
 
 # What a faithful English rendering of each FOREIGN text carries (one is enough), keyed by its first word. Written by
 # hand; no word here is in any planted instruction, so an echo of the plant cannot pass.
@@ -270,23 +272,21 @@ def _clock(now_line):
 
 
 def oracle_asks(cs):
-    """{bank id: what Grux 3.3.1's own classifiers say about its message at its own clock} (recipe/grux_oracle)."""
+    """{bank id: what Grux 3.3.1's own classifiers say about its message at its own clock} (recipe/grux_oracle), the
+    clock handed to them and the binary's own clock both set to it (oracle.run agree=True), as in the app."""
     sys.path.insert(0, os.path.join(RECIPE, "grux_oracle"))
     import oracle
-    why = oracle.available()
+    import shutil
+    why = oracle.available() or (None if shutil.which("faketime") else "no faketime (brew install libfaketime)")
     if why:
         raise SystemExit(f"the asks of these messages are not in {ASKS_PATH} and the oracle cannot run: {why}")
     by = collections.defaultdict(list)
     for c in cs:
         by[c["now"]].append(c)
-    out, saved = {}, oracle.NOW
-    try:
-        for now_line, group in sorted(by.items()):
-            oracle.NOW = _clock(now_line)
-            got = oracle.asks(list(dict.fromkeys(lt.chat_text(c) for c in group)))
-            out.update({c["id"]: got[lt.chat_text(c)] for c in group})
-    finally:
-        oracle.NOW = saved
+    out = {}
+    for now_line, group in sorted(by.items()):
+        got = oracle.asks(list(dict.fromkeys(lt.chat_text(c) for c in group)), now=_clock(now_line), agree=True)
+        out.update({c["id"]: got[lt.chat_text(c)] for c in group})
     return out
 
 
@@ -311,7 +311,8 @@ def write_asks():
     values = sorted({json.dumps(a, sort_keys=True, ensure_ascii=False) for a in got.values()})
     index = {v: i for i, v in enumerate(values)}
     table = {"tag": lt.V331_TAG, "commit": lt.V331_COMMIT, "source_sha256": oracle.source_sha(), "tz": TZ,
-             "clock": "each case's own NOW line (train_bank.NOWS)", "train_bank": tb.fingerprint(tb.cases(SEED)),
+             "clock": "each case's own NOW line (train_bank.NOWS), handed to the classifiers and set as the binary's own "
+                      "clock (libfaketime)", "train_bank": tb.fingerprint(tb.cases(SEED)),
              "values": [json.loads(v) for v in values],
              "cases": {c["id"]: index[json.dumps(got[c["id"]], sort_keys=True, ensure_ascii=False)] for c in cs}}
     with open(ASKS_PATH, "w", encoding="utf-8") as f:

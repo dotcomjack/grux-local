@@ -194,7 +194,7 @@ check("the request recorded is the one sent: rebuilt from train_local at the pas
                                                              MODEL)["body"]["options"], seed=r["seed"]))
           for r in rows))
 check("the manifest counts the jobs 3.3.1 sends, lists every one it answers alone, and names the set's own sha",
-      man["sent"] == len(SENT) == len(CASES) - len(GONE) and man["not_sent"] == GONE and len(GONE) == 138
+      man["sent"] == len(SENT) == len(CASES) - len(GONE) and man["not_sent"] == GONE and len(GONE) == 163
       and man["suite_sha"] == tl.case_sha(JOBS) and man["set"] == "train_local",
       (man["sent"], len(man["not_sent"]), man["suite_sha"][:12]))
 check("the stub scores as held-out local: the ideal passes, an empty reply fails",
