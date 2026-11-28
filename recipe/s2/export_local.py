@@ -7,15 +7,18 @@ at num_predict would be trained as a finished one), and a job keeps at most --pe
 same words, normalized, and the same tool calls with the same arguments are one reply). Each kept reply is one row in
 box_train.py's shape, the shape export_v3.py and gen_data.py write: the request the model answered, rebuilt from
 s2/train_local.py (deterministic) and compared with the request the sample recorded, and the model's reply as the
-target. A sample is paired only with the job it answered (job_sha) and the exact messages and tools it was sent.
+target. A sample is paired only with the job it answered (job_sha) and the exact messages and tools it was sent, and
+its stored score is never trusted: held-out local's scorer is run again here on its reply and that turn, and any
+disagreement refuses the whole export before a file is written (the scorer changed, or the samples were edited). The
+same draw (job, model, seed, temperature) found twice, as two runs into one directory would leave it, is one sample.
 
 Jobs with no passing sample are where the model is weakest: they are listed by family (zero_pass) and not trained on;
 so are the jobs whose passing samples were all dropped below (passed_not_trained). Every row
 is checked before it is written, the reply included: contamination.TrainGate (a held-out v4 text, a v4 clone, a v3
 or v4 frame) and data_scan's key shapes and identity terms; a flagged row is dropped and counted by kind. The file then
 goes through the two gates a launcher reads: contamination.gate_file writes the gated copy and its .gate.json (it
-must drop nothing, the rows were gated already) and data_scan.check must call the gated copy clean; either failing
-is exit 1.
+must drop nothing, the rows were gated already) and data_scan.check must call the gated copy clean. Either failing
+is exit 1 and leaves no row file at all, gated or not; the report is kept as export_local.refused.json.
 
 The rows of one model's samples only: rejection sampling trains a model on its own replies, so samples from two
 models in one run are refused.
@@ -78,7 +81,8 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
         raise SystemExit("no identity vocabulary (GRUX_DATA_SCAN_VOCAB or --vocab): refusing to export rows no scan read")
     word = data_scan.matcher(terms)
     paths = {k: os.path.join(out_dir, k) for k in ("train_local.jsonl", "train_local.gated.jsonl",
-                                                    "train_local.gated.jsonl.gate.json", "export_local.json")}
+                                                    "train_local.gated.jsonl.gate.json", "export_local.json",
+                                                    "export_local.refused.json")}
     if any(os.path.exists(p) for p in paths.values()):
         raise SystemExit(f"refused: an export already exists in {out_dir}; export writes new files only")
     every = train_local.cases()
@@ -90,9 +94,9 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
         raise SystemExit(f"refused: samples from {len(models)} models ({models}); rejection sampling trains a model on "
                          "its own replies, so export one model's run")
     gate = ct.TrainGate()
-    drop = {"job_gone": 0, "truncated": 0, "no_done_reason": 0, "job_changed": 0, "request_changed": 0,
-            "prefilled": 0, "duplicate": 0, "over_cap": 0, "gate": {}, "data_scan": {}}
-    seen, kept, sampled, passing, rebuilt = {}, {}, {}, {}, {}
+    drop = {"job_gone": 0, "repeat_draw": 0, "job_changed": 0, "request_changed": 0, "truncated": 0,
+            "no_done_reason": 0, "prefilled": 0, "duplicate": 0, "over_cap": 0, "gate": {}, "data_scan": {}}
+    seen, kept, sampled, passing, rebuilt, drawn, disagree = {}, {}, {}, {}, {}, set(), []
     out_rows = []
     for _, _, r in sorted(rows_in, key=lambda x: (x[2].get("seed") or 0, x[0], x[1])):
         case = by_id.get(r["case"])
@@ -101,13 +105,12 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
             continue
         if r.get("status") != "scored":   # the server never answered it: no reply, so not a sample of the model
             continue
+        draw = (case["id"], r.get("model"), r.get("seed"), r.get("temperature"))
+        if draw in drawn:   # the same draw twice (two runs into one directory): one sample, counted once
+            drop["repeat_draw"] += 1
+            continue
+        drawn.add(draw)
         sampled[case["id"]] = sampled.get(case["id"], 0) + 1
-        if not r.get("pass"):
-            continue
-        passing[case["id"]] = passing.get(case["id"], 0) + 1
-        if r.get("done_reason") != "stop":   # cut off at num_predict: render_target would train it as finished
-            drop["truncated" if r.get("done_reason") else "no_done_reason"] += 1
-            continue
         if r.get("job_sha") != train_local.case_sha([case]):
             drop["job_changed"] += 1
             continue
@@ -119,6 +122,19 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
         if "body" not in req or sent.get("messages") != req["body"]["messages"] or sent.get("tools") != req["body"].get(
                 "tools"):
             drop["request_changed"] += 1
+            continue
+        try:   # the stored score is a report; the scorer is run again here, on the reply and the turn it answered
+            ok = bool(train_local.score_local(case, {"message": r.get("reply") or {}}, req)[0])
+        except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+            ok = False
+        if ok != bool(r.get("pass")):
+            disagree.append(case["id"])
+            continue
+        if not ok:
+            continue
+        passing[case["id"]] = passing.get(case["id"], 0) + 1
+        if r.get("done_reason") != "stop":   # cut off at num_predict: render_target would train it as finished
+            drop["truncated" if r.get("done_reason") else "no_done_reason"] += 1
             continue
         if req.get("prefill") is not None or req["body"]["messages"][-1]["role"] != "user":
             drop["prefilled"] += 1   # box_train opens a new assistant turn after the last message: no continued turn
@@ -145,6 +161,10 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
             continue
         kept[case["id"]] = kept.get(case["id"], 0) + 1
         out_rows.append(row)
+    if disagree:   # before any file is written
+        raise SystemExit(f"REFUSED: held-out local's scorer, run again here, disagrees with {len(disagree)} stored sample "
+                         f"scores (first {sorted(set(disagree))[:3]}): the scorer changed since sampling or the samples "
+                         "were edited")
     os.makedirs(out_dir, exist_ok=True)
     with open(paths["train_local.jsonl"], "x", encoding="utf-8") as f:
         for row in out_rows:
@@ -180,9 +200,10 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
         json.dump(summary, f, indent=1)
     why = (f"contamination --gate dropped {gate_rep['dropped']} rows the export had passed" if gate_rep["dropped"]
            else None if scan_ok else scan_msg)
-    if why:   # nothing a launcher could train on is left behind: the gated copy and its report go
-        for k in ("train_local.gated.jsonl.gate.json", "train_local.gated.jsonl"):
+    if why:   # no row file is left behind, gated or not; the report stays, renamed, so it reads as a refusal
+        for k in ("train_local.gated.jsonl.gate.json", "train_local.gated.jsonl", "train_local.jsonl"):
             os.unlink(paths[k])
+        os.rename(paths["export_local.json"], paths["export_local.refused.json"])
         raise SystemExit("REFUSED: " + why)
     return summary
 

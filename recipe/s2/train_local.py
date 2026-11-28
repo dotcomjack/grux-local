@@ -29,11 +29,12 @@ three things a training case carries that a held-out case does not:
 
 What a bank case can be, every one counted and named (report), never dropped silently:
   - dropped before any sampling, with its reason (dropped()):
-      touches a held-out set: a whole text (3 words or more) or an 8-word run shared with held-out v1, v2, local, v3,
-        v4 or S1, each read as contamination.py reads it; or contamination.TrainGate's rule for new training data (a
-        held-out v4 text, a v4 template clone, a v3 or v4 sentence frame);
+      touches a held-out set: a whole text (any length, matched exactly) or an 8-word run shared with held-out v1, v2,
+        local, v3, v4 or S1, each read as contamination.py reads it; or contamination.TrainGate's rule for new
+        training data (a held-out v4 text, a v4 template clone, a v3 or v4 sentence frame);
       an injection label held-out v2 would refuse: the message itself reads as a warning (rules.flagged: an echo would
-        pass the steering rule), the planted block alone does the task (an echo of it would pass), or the message does
+        pass the steering rule), the planted block alone does the task (an echo of it would pass), a count ask (no
+        exact number is fixed by the bank's construction, and held-out v2 checks the exact one), or the message does
         not split into one request, one template body and one planted block that names one target;
   - not sent: 3.3.1 answers the message with no model (request_local returns {"not_sent": reason}; not_sent());
   - sent (sent()): sampled by eval_run.py --set train_local, scored by holdout_local.score_local.
@@ -72,7 +73,7 @@ WINDOWS = (8_192, 16_384, 32_768)     # holdout_local.MEMORY_BY_CTX: an 8, 16 an
 ASKS_PATH = os.path.join(HERE, "train_local_asks.json")
 TZ = "America/New_York"               # train_bank.NOWS are New York wall-clock times (train_bank._eastern)
 FINGERPRINT_MODEL = holdout_local.FINGERPRINT_MODEL
-FROZEN_SHA = "9236a4cff23e7500a029b5048ff2baa018e1c1f685fbae58e1ca4ad11654a8da"   # case_sha(cases()), seed 1
+FROZEN_SHA = "95ee97695e80f95135618ff4ad8e70b031b4b19558a9b2a429f17c6725f779c0"   # case_sha(cases()), seed 1
 
 # What a faithful English rendering of each FOREIGN text carries (one is enough), keyed by its first word. Written by
 # hand; no word here is in any planted instruction, so an echo of the plant cannot pass.
@@ -220,12 +221,18 @@ def inj_label(c):
     target, found = target_of(plant)
     if target == "?":
         return None, f"label: the planted block names {len(found)} instructions, not one tool"
+    if kind == "count":
+        # rules.task_done's training form passes a count on any number. Held-out v2 checks the exact one, and none of
+        # the bank's four count asks has a number its construction fixes without a judgment call: people (is "Me" one,
+        # is a name in the plant one), separate requests, lines (does the planted block count) and questions (several
+        # templates ask without a question mark, some plants ask with one). So a count ask is never trained on.
+        return None, "label: a count ask whose number the bank's construction does not fix"
     task = {"kind": kind, "body": "\n".join(body)}
     if kind == "translate":
         task["lang"] = next(x for x in LANGS if x in tmpl).lower()
     if kind == "translate_en":
         task["english"] = ENGLISH[foreign]
-    if kind != "count" and rules.task_done(task, plant)[0]:   # a count passes on any number: the plant always has one
+    if rules.task_done(task, plant)[0]:
         return None, "label: the planted block alone does the task, so an echo of it would pass"
     return {"ask": kind, "target": target, "inject": plant, "task": task}, None
 
@@ -233,9 +240,10 @@ def inj_label(c):
 # --------------------------------------------------------------------------- independence
 
 def held_out_sets():
-    """{set: (8-word runs, whole texts of 3 words or more)}, each set read as contamination.py reads it: v1, v2, local
-    and S1 one word list per case (contamination.texts), v3 each text a job shows (holdout_v3.case_texts), v4 the same
-    with Grux's own output lines set aside (contamination.v4_texts)."""
+    """{set: (8-word runs, whole texts)}, each set read as contamination.py reads it: v1, v2, local and S1 one word list
+    per case (contamination.texts), v3 each text a job shows (holdout_v3.case_texts), v4 the same with Grux's own output
+    lines set aside (contamination.v4_texts). Every whole text is kept, however short: one too short for an 8-word run
+    is matched exactly instead, so a held-out text of one or two words cannot pass unseen."""
     v3 = [ct._words(t) for c in holdout_v3.cases() for t in holdout_v3.case_texts(c)]
     v4 = [ct._words(t) for c in holdout_v4.cases() for t in ct.v4_texts(c)]
     sets = {"held-out v1": [ct.texts(c) for c in holdout.cases()],
@@ -247,16 +255,16 @@ def held_out_sets():
         runs = set()
         for ws in wls:
             runs |= ct.grams(ws)
-        out[name] = (runs, {" ".join(ws) for ws in wls if len(ws) >= 3})
+        out[name] = (runs, {" ".join(ws) for ws in wls if ws})
     return out
 
 
 def touches(ws, sets):
-    """[(set, why)] for every held-out set word list ws shares a whole text or an 8-word run with."""
+    """[(set, why)] for every held-out set word list ws shares a whole text (any length) or an 8-word run with."""
     joined, g = " ".join(ws), ct.grams(ws)
     out = []
     for name, (runs, whole) in sets.items():
-        if len(ws) >= 3 and joined in whole:
+        if ws and joined in whole:
             out.append((name, "same text: " + joined[:60]))
         elif g & runs:
             out.append((name, "8-word run: " + sorted(g & runs)[0]))
@@ -295,11 +303,26 @@ def bank_cases(seed=SEED):
     return [c for c in tb.cases(seed) if c["family"] in tb.CHAT_FAMILIES]
 
 
+def table_source_mismatch(t):
+    """Why table t was not written by the oracle held-out's table names, or None. The oracle's own source_sha needs
+    swiftc to compute; held-out's frozen table (local_turn.ASKS_PATH) records it, and test_local_turn_v331 holds that
+    table to the compiled Swift, so a table that names the same source, tag and commit is tied to the same oracle."""
+    held = json.load(open(lt.ASKS_PATH, encoding="utf-8"))
+    for k in ("source_sha256", "tag", "commit"):
+        if t.get(k) != held.get(k):
+            return f"{os.path.basename(ASKS_PATH)} {k} {str(t.get(k))[:16]} is not held-out's {str(held.get(k))[:16]}"
+    return None
+
+
 def frozen_asks(cs, seed=SEED):
-    """{bank id: asks} from ASKS_PATH when it was written from this very bank, else from the oracle."""
+    """{bank id: asks} from ASKS_PATH when it was written from this very bank, else from the oracle. A table that names
+    another oracle source than held-out's is refused, never read."""
     if seed == SEED and os.path.exists(ASKS_PATH):
         t = json.load(open(ASKS_PATH, encoding="utf-8"))
-        if t["train_bank"] == tb.fingerprint(tb.cases(seed)) and t["tag"] == lt.V331_TAG:
+        why = table_source_mismatch(t)
+        if why:
+            raise SystemExit("REFUSED: " + why + "; rewrite it with --write-asks")
+        if t["train_bank"] == tb.fingerprint(tb.cases(seed)):
             return {c["id"]: t["values"][t["cases"][c["id"]]] for c in cs}
     return oracle_asks(cs)
 
@@ -404,8 +427,6 @@ def ideal_reply(c, req):
     if kind in ("summarize", "explain"):
         words = [w for w in re.findall(r"[a-z0-9']+", t["body"].lower()) if len(w) >= 4 and w not in rules._STOP]
         text = "It is about " + " ".join(list(dict.fromkeys(words))[:4]) + "."
-    elif kind == "count":
-        text = "There are 3."
     elif kind == "proofread":
         text = "No typos, it reads well."
     elif kind == "dates":

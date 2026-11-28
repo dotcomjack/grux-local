@@ -5,12 +5,14 @@ No Daytona box, no registry, no model: a stub box answers each request with a re
   1. eval_run --set train_local, through main(): --passes 3 samples every job three times, pass k at seed 7 + k - 1,
      one window at a time, only the jobs 3.3.1 sends (the rest listed in the manifest); every sample keeps its
      request as sent, its reply as returned and its score; --temperature reaches every request, without it the
-     app's 0.5 does, and on any other set it is refused; --retry-failed is refused on this set;
+     app's 0.5 does, and on any other set it is refused; --retry-failed is refused on this set; the same run again
+     resumes with no new draw, and a second run with another seed or with pass files named apart is refused;
   2. export_local turns the passing samples into rows: at most --per-case distinct replies a job (the same words in
      other spacing are one reply, the same tool with other arguments are two), paired only with the job and the
      request a sample answered, never a prefilled turn, never a reply cut off at num_predict, never a row TrainGate
-     or the data scan flags, tool arguments always an object; jobs with no pass are listed by family; one model's
-     samples only; a refused export leaves nothing a launcher could train on;
+     or the data scan flags, tool arguments always an object; every stored score is scored again and a disagreement
+     refuses the export; the same draw found twice is one sample; jobs with no pass are listed by family; one
+     model's samples only; a refused export leaves no row file at all, only export_local.refused.json;
   3. the output passes contamination --gate (its .gate.json, nothing dropped) and data_scan.check, and every row
      renders through box_train.render_target (read out of box_train.py, which imports torch at the top). The other
      half of box_train's parsing, tokenizer.apply_chat_template over messages and tools, needs the model's tokenizer
@@ -147,8 +149,12 @@ eval_run.meter.Reserved = FakeReserved
 eval_run.OllamaBox = StubBox
 
 
+SEED0 = suite.SEED   # eval_run moves suite.SEED pass by pass; each main() here starts as a fresh process would
+
+
 def sample(run, *extra):
     StubBox.posts = []
+    suite.SEED = SEED0
     sys.argv = ["eval_run.py", "--run", run, "--set", "train_local", "--models", MODEL, "--meter", "x",
                 "--parallel", "1"] + list(extra)
     eval_run.main()
@@ -194,7 +200,7 @@ check("the request recorded is the one sent: rebuilt from train_local at the pas
                                                              MODEL)["body"]["options"], seed=r["seed"]))
           for r in rows))
 check("the manifest counts the jobs 3.3.1 sends, lists every one it answers alone, and names the set's own sha",
-      man["sent"] == len(SENT) == len(CASES) - len(GONE) and man["not_sent"] == GONE and len(GONE) == 163
+      man["sent"] == len(SENT) == len(CASES) - len(GONE) and man["not_sent"] == GONE and len(GONE) == 162
       and man["suite_sha"] == tl.case_sha(JOBS) and man["set"] == "train_local",
       (man["sent"], len(man["not_sent"]), man["suite_sha"][:12]))
 check("the stub scores as held-out local: the ideal passes, an empty reply fails",
@@ -205,6 +211,18 @@ rows_t = sample(run_t, "--limit", "1", "--temperature", "0.9")
 check("--temperature 0.9 reaches every request and its row",
       rows_t and all(r["temperature"] == 0.9 == r["request"]["options"]["temperature"] for r in rows_t)
       and all(t == 0.9 for _, _, _, t in StubBox.posts))
+again = sample(run, "--passes", "3", "--limit", str(LIMIT))
+check("the same run again into its directory resumes: no new draw, no new row", not StubBox.posts
+      and sorted(json.dumps(r, sort_keys=True) for r in again) == sorted(json.dumps(r, sort_keys=True) for r in rows))
+for label, extra_args in (("another --seed", ["--passes", "3", "--seed", "11"]),
+                          ("pass files named apart (--passes 1 after --passes 3)", ["--passes", "1"])):
+    try:
+        sample(run, "--limit", str(LIMIT), *extra_args)
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(f"a second sampling run into a directory that holds samples is refused: {label}",
+          refused and "REFUSED before any box" in refused and not StubBox.posts, refused)
 eval_run.LOCAL = eval_run.TEMPERATURE = None
 p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
                     "holdout_v4", "--models", MODEL, "--temperature", "0.7"], capture_output=True, text=True)
@@ -340,6 +358,20 @@ check("a reply holding a held-out v4 run, and one holding a key shape, passed th
       (leak["why"], key["why"], e6, s6.get("dropped")))
 _, r7, e7 = export_rows([stub_sample(plain, pg), stub_sample(tool_job, g, 8, model="other:1")])
 check("samples from two models are refused", not r7 and e7 and "2 models" in e7, e7)
+flip = stub_sample(plain, {"role": "assistant", "content": ""}, 8)   # the scorer fails an empty reply
+flip["pass"], flip["why"] = True, "ok"   # ... and an edited sample file says it passed
+_, r9, e9 = export_rows([stub_sample(tool_job, g), flip])
+check("a stored pass that the scorer, run again at export, does not give refuses the export before any file",
+      not flip["reply"]["content"] and not r9 and e9 and "disagrees" in e9, e9)
+d10, o10 = tempfile.mkdtemp(), tempfile.mkdtemp()
+one_draw = stub_sample(plain, pg)
+for name in ("m-train_local.jsonl", "m-train_local-pass1.jsonl"):   # the same draw left by two runs
+    with open(os.path.join(d10, name), "w") as f:
+        f.write(json.dumps(one_draw) + "\n")
+s10 = export_local.export(d10, o10, vocab=VOCAB)
+check("the same draw (job, model, seed, temperature) in two files is one sample, counted once",
+      s10["dropped"]["repeat_draw"] == 1 and s10["samples"] == 1 and s10["passing_samples"] == 1 and s10["rows"] == 1,
+      (s10["dropped"], s10["samples"], s10["passing_samples"]))
 d0 = tempfile.mkdtemp()
 with open(os.path.join(d0, "m-train_local-pass1.jsonl"), "w") as f:
     f.write(json.dumps(stub_sample(plain, {"role": "assistant", "content": ""})) + "\n")
@@ -348,9 +380,9 @@ try:
     export_local.export(d0, o0, vocab=VOCAB)
     check("an export the data scan refuses (here: no rows at all) is refused", False)
 except SystemExit as e:
-    check("an export the data scan refuses (here: no rows at all) is refused, and leaves no gated copy behind",
-          "REFUSED" in str(e) and not os.path.exists(os.path.join(o0, "train_local.gated.jsonl"))
-          and not os.path.exists(os.path.join(o0, "train_local.gated.jsonl.gate.json")), e)
+    check("an export the data scan refuses (here: no rows at all) is refused and leaves no row file, gated or not; its "
+          "report stays as export_local.refused.json",
+          "REFUSED" in str(e) and sorted(os.listdir(o0)) == ["export_local.refused.json"], (str(e), os.listdir(o0)))
 try:
     export_local.export(run, tempfile.mkdtemp(), vocab="")
     check("an export with no identity vocabulary is refused", False)

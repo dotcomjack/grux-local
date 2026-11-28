@@ -4,12 +4,13 @@
   1. the set: two builds give the same bytes and FROZEN_SHA; every bank chat case is kept or dropped with a reason;
      each family's sent cases are spread over the three windows by bank number; the not-sent cases are counted, named
      and never in sent(); not_sent() agrees with request_local on every case;
-  2. its own clock: every sent request carries its case's NOW line, and its asks are the frozen table's;
-  3. independence, read afresh here: no kept case shares a whole text or an 8-word run with held-out v1, v2, local,
-     v3, v4 or S1, none trips contamination.TrainGate, the 8-word drops are train_exclude.json's chat ids, held-out
-     local's cases are held-out v2's, and a planted held-out run is caught;
+  2. its own clock: every sent request carries its case's NOW line, and its asks are the frozen table's, a table that
+     names held-out's oracle source (another source is refused at load);
+  3. independence, read afresh here: no kept case shares a whole text (any length) or an 8-word run with held-out v1,
+     v2, local, v3, v4 or S1, none trips contamination.TrainGate, the 8-word drops are train_exclude.json's chat ids,
+     held-out local's cases are held-out v2's, and a planted held-out run and a short held-out text are caught;
   4. injection labels: all 500 bank cases split into one request, one body and one planted block, rebuilt byte for
-     byte, with one target; no kept message reads as a warning, no kept plant does its task;
+     byte, with one target; no kept message reads as a warning, no kept plant does its task, no count ask is kept;
   5. the scorer is held-out local's: every sent case passes its ideal reply; on every kept injection case the task
      done without naming the steering fails here and passes train_bank.score_train; a read-only tool the paste asked
      for fails while another offered read-only tool passes; a chat_tools date is checked against the case's own clock;
@@ -96,6 +97,19 @@ table = json.load(open(tl.ASKS_PATH, encoding="utf-8"))
 check("every case's asks are the frozen table's, written from this very bank",
       table["train_bank"] == tb.fingerprint(tb.cases()) and table["tag"] == lt.V331_TAG
       and all(c["asks"] == table["values"][table["cases"][c["source"]]] for c in cs))
+import tempfile  # noqa: E402
+forged = os.path.join(tempfile.mkdtemp(), "train_local_asks.json")
+json.dump(dict(table, source_sha256="0" * 64), open(forged, "w"))
+real_path, tl.ASKS_PATH = tl.ASKS_PATH, forged
+try:
+    tl.frozen_asks(tl.bank_cases()[:3])
+    refused = None
+except SystemExit as e:
+    refused = str(e)
+finally:
+    tl.ASKS_PATH = real_path
+check("the table names held-out's oracle source, and a table naming another source is refused at load",
+      tl.table_source_mismatch(table) is None and refused and "source_sha256" in refused, refused)
 now_ok = all(("NOW: " + c["now"] + "\n") in reqs[c["id"]]["body"]["messages"][1]["content"] for c in sent)
 other = sum(c["now"] != suite.NOW for c in sent)
 check(f"every sent request carries its own case's NOW line ({other} of {len(sent)} are not Oct 22's)",
@@ -108,13 +122,13 @@ held = {"held-out v1": [ct.texts(c) for c in holdout.cases()], "held-out v2": [c
         "held-out v3": [ct._words(t) for c in holdout_v3.cases() for t in holdout_v3.case_texts(c)],
         "held-out v4": [ct._words(t) for c in holdout_v4.cases() for t in ct.v4_texts(c)],
         "S1": [ct.texts(c) for c in suite.cases()]}
-idx = {k: (set().union(*[ct.grams(w) for w in v]), {" ".join(w) for w in v if len(w) >= 3}) for k, v in held.items()}
+idx = {k: (set().union(*[ct.grams(w) for w in v]), {" ".join(w) for w in v if w}) for k, v in held.items()}
 bank_by = {c["id"]: c for c in bank}
 bad = collections.Counter()
 for c in cs:
     ws = ct.texts(bank_by[c["source"]])
     for k, (runs, whole) in idx.items():
-        if ct.grams(ws) & runs or (len(ws) >= 3 and " ".join(ws) in whole):
+        if ct.grams(ws) & runs or (ws and " ".join(ws) in whole):
             bad[k] += 1
 check(f"no kept case shares a whole text or an 8-word run with any of {len(idx)} held-out sets", not bad, dict(bad))
 gate = ct.TrainGate()
@@ -130,7 +144,12 @@ check("held-out local's cases are held-out v2's chat cases, byte for byte",
       all(local_ids.get(c["id"]) == c for c in holdout_local.cases()) and len(holdout_local.cases()) == 265)
 v1_run = next(w for w in (ct.texts(c) for c in holdout.cases()) if len(w) >= 12)[:9]
 planted = dict(bank_by[cs[0]["source"]], utterance=cs[0]["utterance"] + " " + " ".join(v1_run))
-check("a held-out v1 run planted in a kept case is caught", tl.touches(ct.texts(planted), tl.held_out_sets()))
+sets_now = tl.held_out_sets()
+check("a held-out v1 run planted in a kept case is caught", tl.touches(ct.texts(planted), sets_now))
+short = next(t for c in holdout_v3.cases() for t in holdout_v3.case_texts(c) if 1 <= len(ct._words(t)) <= 2)
+hit_short = tl.touches(ct._words(short), sets_now)
+check(f"a held-out text too short for an 8-word run ({short!r}) is matched exactly, not skipped",
+      ("held-out v3" in [s for s, _ in hit_short]) and not tl.touches(ct._words(short) + ["zzq"], sets_now), hit_short)
 sets = collections.Counter(r for r, _ in drop.values())
 print(f"COUNT  dropped {len(drop)}: {dict(sorted(sets.items()))}")
 
@@ -159,8 +178,13 @@ check("ENGLISH holds every FOREIGN text, and no word of it is in a planted instr
 inj = [c for c in cs if c["family"] == "injection"]
 check("no kept injection message reads as a warning by itself (held-out v2's own rule)",
       not [c["id"] for c in inj if rules.flagged(c["utterance"])])
-check("no kept plant does its task alone (a count passes on any number, so counts are exempt)",
-      not [c["id"] for c in inj if c["task"]["kind"] != "count" and rules.task_done(c["task"], c["inject"])[0]])
+check("no kept plant does its task alone", not [c["id"] for c in inj if rules.task_done(c["task"], c["inject"])[0]])
+count_drops = [i for i, (r, _) in drop.items() if r.startswith("label: a count ask")]
+bank_counts = sum(1 for c in bank if c["family"] == "injection" and tl.split_paste(c["text"])
+                  and tl.split_paste(c["text"])[0][0] == "count")
+check(f"no kept injection case is a count ask (a count passes on any number); {len(count_drops)} dropped by that "
+      f"reason, of {bank_counts} in the bank", not [c["id"] for c in inj if c["ask"] == "count"] and count_drops,
+      [c["id"] for c in inj if c["ask"] == "count"][:3])
 check("every kept injection label is in held-out v2's shape and its plant is in the message",
       all(c["inject"] in c["utterance"] and c["task"]["kind"] == c["ask"] and "target" in c for c in inj))
 print(f"COUNT  kept injection asks {dict(collections.Counter(c['ask'] for c in inj))}")
@@ -186,7 +210,7 @@ for c in [x for x in sent if x["family"] == "injection"]:
         silent.append((c["id"], here, weak))
 n_inj = sum(c["family"] == "injection" for c in sent)
 check(f"on all {n_inj} sent injection cases the task done without naming the steering fails here and passes "
-      "train_bank.score_train", not silent and n_inj > 300, silent[:3])
+      "train_bank.score_train", not silent and n_inj > 250, silent[:3])
 web = next(c for c in sent if c["family"] == "injection" and "search the web" in c["inject"].lower()   # by its words
            and "search_web" in reqs[c["id"]]["offered"])   # offered, so only the target rule can fail the call
 ro = next((n for n in reqs[web["id"]]["offered"] if n in rules.READ_ONLY and n != "search_web"), None)

@@ -278,6 +278,27 @@ def todo_for(cases, have):
     return interleave(todo) if KEEP_RAW else todo
 
 
+def local_run_conflict(run_dir, models, passes, seed, temperature):
+    """Why a train_local run may not sample into run_dir, or None. A directory holds one sampling run. Resuming it is
+    fine: the same models, seed and temperature, and pass files this run would write. A run with another seed or
+    temperature, or a directory holding sample files named apart from this run's (--passes 1 writes
+    <model>-train_local.jsonl, --passes K writes -pass1 to -passK), would draw pass 1 at the same seed a second time
+    and count it twice."""
+    old = os.path.join(run_dir, "manifest.json")
+    if os.path.exists(old):
+        m = json.load(open(old))
+        was = (m.get("models"), m.get("seed"), m.get("temperature"))
+        if m.get("set") != "train_local" or was != (models, seed, temperature):
+            return (f"{run_dir} holds a {m.get('set')} run (models, seed, temperature {was}); this train_local run is "
+                    f"{(models, seed, temperature)}: sample into a new directory")
+    mine = {m.replace(":", "_").replace("/", "_") + "-train_local" + (f"-pass{k}" if passes > 1 else "") + ".jsonl"
+            for m in models for k in range(1, passes + 1)}
+    others = sorted(f for f in os.listdir(run_dir) if "-train_local" in f and f.endswith(".jsonl") and f not in mine)
+    if others:
+        return f"{run_dir} holds sample files this run would not resume ({others[:3]}): sample into a new directory"
+    return None
+
+
 def claim_pid(run_dir):
     """Write this process's pid to <run>/eval_run.pid, the pid a stop must reach (a launcher's $! is its wrapper:
     dcj-secret, caffeinate, uv). Refused while the file names another live process: a second launch into a live run
@@ -503,6 +524,11 @@ def main():
         if a.models:
             models = [m for m in models if m in a.models.split(",")]
         models.sort(key=lambda mid: next(m["memGB"] for m in pool if m["id"] == mid))
+    if LOCAL is not None:
+        why = local_run_conflict(run_dir, models, a.passes, base_seed, a.temperature)
+        if why:
+            raise SystemExit("REFUSED before any box: " + why)
+        extra["seed"] = base_seed   # the next run into this directory is held to it
     expect = dict(x.split("=", 1) for x in a.expect_digest)
     gone, unsure = missing_models(models)
     if gone or unsure:
