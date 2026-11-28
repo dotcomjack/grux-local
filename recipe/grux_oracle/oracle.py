@@ -17,9 +17,11 @@ import datetime
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECIPE = os.path.dirname(HERE)
@@ -79,27 +81,49 @@ def source_sha():
     return h.hexdigest()
 
 
-def run(turns):
-    """turns: [{"utterance", "system_blocks": [{"text", "cached"}], "window"}]. Returns the oracle's answer."""
+def run(turns, now=None, agree=False):
+    """turns: [{"utterance", "system_blocks": [{"text", "cached"}], "window"}]. Returns the oracle's answer. now is the
+    clock the classifiers are handed (default NOW). Some of them also read this machine's own clock (Date(): the PIM
+    route reads "tomorrow at 11 am" off it), so agree=True runs the binary with its clock set to now as well
+    (libfaketime), as the app's two clocks are one."""
+    now = NOW if now is None else now
     tools = [{"name": t["name"], "description": t["description"], "schema": t["schema"]}
              for t in local_turn.all_tools_v331()]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        json.dump({"now": NOW, "tools": tools, "turns": turns}, f, ensure_ascii=False)
+        json.dump({"now": now, "tools": tools, "turns": turns}, f, ensure_ascii=False)
         path = f.name
+    cmd = [binary(), path]
+    if agree:
+        if shutil.which("faketime") is None:
+            raise RuntimeError("agree=True needs libfaketime's faketime on PATH (brew install libfaketime)")
+        stamp = datetime.datetime.fromtimestamp(now, zoneinfo.ZoneInfo(TZ)).strftime("@%Y-%m-%d %H:%M:%S")
+        cmd = ["faketime", "-f", stamp] + cmd
     try:
-        r = subprocess.run([binary(), path], capture_output=True, env={**os.environ, "TZ": TZ}, check=True)
+        r = subprocess.run(cmd, capture_output=True, env={**os.environ, "TZ": TZ}, check=True)
     finally:
         os.remove(path)
     return json.loads(r.stdout.decode("utf-8"))
 
 
 ASK_KEYS = ("fast", "pim", "greeting", "confused", "no_tools", "notes", "prefill", "sections")
+CANARY = "add physical therapy to my calendar tomorrow at 11 am"   # the PIM route reads its date off Date()
 
 
-def asks(utterances):
-    """{utterance: what 3.3.1's own classifiers say about it}. None of these depend on the system text."""
+def clock_agrees():
+    """None when run(agree=True) really moves the binary's own clock, else why not. At a clock far past this machine's,
+    the PIM route takes CANARY only when the binary's clock is there too; a faketime that is on PATH but injects
+    nothing reads as this machine's clock and fails here."""
+    far = datetime.datetime(2099, 1, 9, 11, 5, tzinfo=zoneinfo.ZoneInfo(TZ)).timestamp()
+    on = asks([CANARY], now=far, agree=True)[CANARY]["pim"]
+    off = asks([CANARY], now=far)[CANARY]["pim"]
+    return None if on and not off else f"agree=True moved no clock: the canary routes {on!r} with it, {off!r} without"
+
+
+def asks(utterances, now=None, agree=False):
+    """{utterance: what 3.3.1's own classifiers say about it} (now and agree as run takes them). None of these depend
+    on the system text."""
     blocks = [{"text": "x", "cached": True}, {"text": "y", "cached": False}]
-    out = run([{"utterance": u, "system_blocks": blocks, "window": 16_384} for u in utterances])
+    out = run([{"utterance": u, "system_blocks": blocks, "window": 16_384} for u in utterances], now, agree)
     return {u: {k: t[k] for k in ASK_KEYS} for u, t in zip(utterances, out["turns"])}
 
 
