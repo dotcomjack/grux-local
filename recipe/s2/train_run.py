@@ -121,13 +121,15 @@ def preflight_sets(names=None):
             first = {}
             for c in cases:   # one per family: each reads its own files
                 first.setdefault(c["family"], []).append(c)
-            for group in first.values():
+            for fam, group in first.items():
                 for case in group:   # the first case that is sent: a not_sent one never builds the turn itself
                     if request is None:
                         holdout_v3.request_v3(case, "preflight")
                         break
                     if "not_sent" not in request(case, "preflight"):
                         break
+                else:   # every case of the family is answered with no model: its turn was never built here
+                    bad.append(f"{name}: family {fam} has no case a model is sent")
         except (Exception, SystemExit) as e:   # holdout_v3.wire_tools exits on a source tree that is not 3.3.1
             bad.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
     return list(dict.fromkeys(bad))   # local at three windows fails three times alike: once is the news

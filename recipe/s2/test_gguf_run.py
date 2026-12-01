@@ -437,12 +437,33 @@ check("... so the next default run buys no box for it", g.shipped_todo(
     argparse.Namespace(shipped_run=SA.shipped_run, shipped_sets=list(g.SHIPPED_SETS))) == [])
 
 
+SR = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=1, shipped_sets=["local"])
+rec = {"stage": "scored", "why": "v1, v2 and S1 scored", "sets": ["holdout", "holdout_v2", "s1"], "chat_p95": {"p95_s": 1.0}}
+g.mark_shipped(SR.shipped_run, "shipped-2b", rec.pop("stage"), rec.pop("why"), **rec)
+g.run_shipped(wrong, SR, SR.shipped_run)   # local still to do, and the probe refuses the tag (registry drift)
+st = g.status(SR.shipped_run)["shipped-2b"]
+check("a refused probe keeps the label's sets and chat p95", st.get("stage") == "refused"
+      and st.get("sets") == ["holdout", "holdout_v2", "s1"] and st.get("chat_p95") == {"p95_s": 1.0}, str(st)[:300])
+g.run_shipped(right, SR, SR.shipped_run)
+st = g.status(SR.shipped_run)["shipped-2b"]
+check("... so a narrow rerun after it still records every set, and the old chat p95",
+      st.get("sets") == ["holdout", "holdout_v2", "s1", "local"] and st.get("chat_p95") == {"p95_s": 1.0}, str(st)[:200])
+check("a label scored before its status named sets keeps them through a refusal",
+      g.kept({"stage": "scored"}) == {"sets": list(g.OLD_SHIPPED_SETS)} and g.kept({"stage": "refused"}) == {})
+
+
 class Damaged(Shipped):
     """Pulls and lists the tag, then fails every chat: the model, not the box."""
+    deleted = []
+
     def post(self, path, body, timeout=None):
         if path == "/api/chat":
             raise RuntimeError("500 model runner crashed")
         return Shipped.post(self, path, body, timeout)
+
+    def _req(self, method, path, body=None, timeout=None):
+        self.deleted.append(body.get("model"))
+        return {}
 
 
 SD = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=1, passes=1, shipped_sets=["local"])
@@ -454,6 +475,7 @@ except Exception as e:
 st = g.status(SD.shipped_run).get("shipped-2b", {})
 check("a shipped tag the model fails on is marked damaged and the box goes on to the next tag",
       not raised and st.get("stage") == "damaged" and st.get("stage") not in g.FINAL, raised or str(st)[:200])
+check("... and its copy on the box is deleted", Damaged.deleted == [g.SHIPPED_TAG.format("2b")], str(Damaged.deleted))
 g.SHIPPED.clear()
 g.SHIPPED.update(saved)
 t.SETS = dict(REAL_SETS)

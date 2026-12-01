@@ -191,6 +191,12 @@ fams = {c["family"] for c in CASES}
 check("local's preflight builds a sent turn for every family (a not_sent case never builds one)",
       {f for f, sent_ in built if sent_} == fams, str(sorted({f for f, sent_ in built if sent_})))
 
+t.SETS["fake"] = (lambda: [{"id": "x1", "family": "f"}, {"id": "x2", "family": "f"}], lambda c, m: {"not_sent": "pim"}, None)
+pre_fake = t.preflight_sets(["fake"])
+del t.SETS["fake"]
+check("preflight names a family none of whose cases is sent (its turn is never built here)",
+      pre_fake == ["fake: family f has no case a model is sent"], str(pre_fake))
+
 # --------------------------------------------------------------------------- 4. train_run: which sets, preflight
 order = list(t.sets_for("9b"))
 check("a Grux tier scores local, before held-out v4 (a cap cuts v4 first)",
