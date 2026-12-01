@@ -55,7 +55,9 @@ TIERS = {"2b": ("Qwen/Qwen3.5-2B", "qwen3.5:2b"), "4b": ("Qwen/Qwen3.5-4B", "qwe
 # host when the card cannot hold its 70 GB of bf16 (an RTX 5090): about 80 GB of RAM, and base, merged and bf16 GGUF
 # side by side at the peak.
 HOST_NEEDS = {"2b": (16, 60), "4b": (24, 80), "9b": (40, 120), "pro": (80, 250)}
-SHIPPED = {"2b": "601cd23c66ef", "4b": "1de6472396f2", "9b": "357e4bd45ff0"}
+# The 2B tag points at the r5 pilot's GGUF at num_batch 256 since 2026-11-27 (README, results/v1.json); 601cd23c66ef was
+# the first 2B, and preflight refused every shipped run against it from then on.
+SHIPPED = {"2b": "86255f201bd6", "4b": "1de6472396f2", "9b": "357e4bd45ff0"}
 SHIPPED_TAG = "gruxai.com/grux/grux-local:{}"
 SHIPPED_SETS = ("holdout", "holdout_v2", "s1", "local")   # their v3 is scored on its own (eval_run --set holdout_v3)
 COMPARED_SETS = ("holdout_v3", "holdout", "holdout_v2", "s1")   # the sets a GGUF tier is compared with its MLX build on
