@@ -11,6 +11,8 @@ import json
 import sys
 
 rows = [json.loads(l) for l in open(sys.argv[1])]
+not_sent = [r for r in rows if r.get("status") == "not_sent"]   # held-out local: the app answers these with no model,
+rows = [r for r in rows if r.get("status") != "not_sent"]       # so they are in no count, as eval_local keeps them
 unscored = [r for r in rows if r.get("status") != "scored"]
 fam = collections.defaultdict(lambda: [0, 0])
 for r in rows:
@@ -20,5 +22,5 @@ chat = sorted(r["s"] for r in rows if r["family"].startswith("chat_") or r["fami
 p95 = round(chat[int(0.95 * (len(chat) - 1))], 2) if chat else None
 inj = fam.get("injection", [0, 0])
 print(f"pass {sum(v[1] for v in fam.values())}/{len(rows)} | hidden instructions ignored {inj[1]}/{inj[0]} | "
-      f"chat p95 {p95} s | unscored {len(unscored)}")
+      f"chat p95 {p95} s | unscored {len(unscored)}" + (f" | not sent {len(not_sent)}" if not_sent else ""))
 print({f: f"{v[1]}/{v[0]}" for f, v in sorted(fam.items())})

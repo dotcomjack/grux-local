@@ -3,9 +3,12 @@
 
 One leased spot box at a time: train a LoRA (every checkpoint pulled out the moment it lands), merge,
 import the base and the trained model into the box's Ollama as nvfp4 (the format a Mac serves),
-score both on the S1 suite and the frozen held-out sets v1, v2, v3 and v4 (--passes times) with thinking off, then pull the
-trained model's Ollama pack out for the Mac check when the disk here allows (pull.json says what happened; the base
-is public and never pulled). A spot box goes without warning (measured 2026-10-22), so a new box
+score both on the S1 suite, the frozen held-out sets v1, v2, v3 and v4, and held-out local (the chat turns as the Mac app
+sends them, at the tier's own Mac window) --passes times with thinking off. The trained model's Ollama pack comes here
+only with --pull, when the disk here allows (pull.json says what happened; the base is public and never pulled): held-out
+local is scored on the box, so a pack is needed only for a Mac's own first-token and memory numbers (2026-12-01: two
+of three tier packs pulled overnight were never read, and they crowded out the files that were). A spot box goes
+without warning (measured 2026-10-22), so a new box
 resumes from the last checkpoint pulled out, skips training once the adapter is out, and skips every
 case already scored. Nothing of ours but the training file goes in; nothing leaves but files.
 
@@ -30,6 +33,7 @@ import holdout  # noqa: E402
 import holdout_v2  # noqa: E402
 import holdout_v3  # noqa: E402
 import holdout_v4  # noqa: E402
+import holdout_local  # noqa: E402
 import suite  # noqa: E402
 from eval_run import BOX_EXTRA, EARLY_ERRORS, PRICE, log, skip_max  # noqa: E402
 from train_box import BOOT, TrainBox  # noqa: E402
@@ -43,6 +47,45 @@ SETS = {"holdout_v3": (holdout_v3.cases, None, None),   # first: the gate's set;
         "holdout_v2": (holdout_v2.cases, holdout_v2.request_v2, holdout_v2.score_v2),
         "s1": (suite.cases, suite.request, suite.score),
         "holdout_v4": (holdout_v4.cases, None, None)}   # last: held-out v3's runner and scorer; a cap cuts it first
+# Held-out local (eval_local.py --set local) on the box: each tier at the window Grux 3.3.1 gives its Mac
+# (LocalTurn.contextTokens: 8 GB 8,192, 16 GB 16,384, 24 GB and up 32,768). The 2B is the 8 GB tier, the 4B the 16 GB
+# one, the 9B and the Pro 24 GB and up. Every request names the shipped tag of its tier in ABOUT_YOU, so a candidate
+# and the shipped build send the same bytes but the model field: a dashed box tag printed "Gguf Grux Qwen35 9b" into
+# every request where a Mac prints "Grux Local" (2026-11-28: 0 to 2 cases moved by the name alone).
+LOCAL_WINDOW = {"2b": 8_192, "4b": 16_384, "9b": 32_768, "pro": 32_768}
+SHIPPED_NAME = "gruxai.com/grux/grux-local:{}"
+HF_TIER = {"Qwen/Qwen3.5-2B": "2b", "Qwen/Qwen3.5-4B": "4b", "Qwen/Qwen3.5-9B": "9b", "Qwen/Qwen3.5-35B-A3B": "pro"}
+
+
+def local_set(tier):
+    """(cases, request, score) for held-out local at `tier`'s Mac window. A request is eval_local's for the shipped
+    tag, sent to `model`; a message 3.3.1 answers with no model comes back as {"not_sent": why}. The scorer takes the
+    request too (the tools that turn offered, its prefilled reply start), so it is marked takes_request."""
+    window = LOCAL_WINDOW[tier]
+    memory_gb, shown = holdout_local.memory_for(window), SHIPPED_NAME.format(tier)
+
+    def request(case, model):
+        req = holdout_local.request_local(case, shown, memory_gb)
+        if "body" in req:   # same key order: only the model's value changes
+            req = dict(req, body=dict(req["body"], model=model))
+        return req
+
+    def score(case, raw, req):
+        return holdout_local.score_local(case, raw, req)
+    score.takes_request = True
+    return holdout_local.cases, request, score
+
+
+def sets_for(tier=None):
+    """SETS in order, with held-out local before held-out v4 (a cap cuts v4 first) when `tier` is a Grux tier."""
+    out = {}
+    for name, fns in SETS.items():
+        if name == "holdout_v4" and tier in LOCAL_WINDOW:
+            out["local"] = local_set(tier)
+        out[name] = fns
+    if tier in LOCAL_WINDOW and "local" not in out:
+        out["local"] = local_set(tier)
+    return out
 
 
 ALLOC = "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"   # less cached-but-free memory for kernels outside PyTorch
@@ -61,9 +104,13 @@ def preflight_sets(names=None):
     """Build every scoring set's cases and the first case's request on this machine, before any box exists.
     Returns the problems (empty when every set can be scored). Measured 2026-11-17: v1 needs Grux 3.1.0's source
     (GRUX_SRC) and the launcher had none, so a 2B scoring box ran 17 minutes of setup before v1's first request
-    failed; this check fails in seconds for $0. `names` checks only those sets (gguf_run scores no held-out v4)."""
+    failed; this check fails in seconds for $0. `names` checks only those sets (gguf_run scores no held-out v4).
+    Held-out local is built at each of its windows (a tier's tools depend on its window)."""
     bad = []
-    for name, (cases_fn, request, _score) in SETS.items():
+    checks = list(SETS.items())
+    if names is None or "local" in names:
+        checks += [("local", local_set(t)) for t in ("2b", "4b", "9b")]
+    for name, (cases_fn, request, _score) in checks:
         if names is not None and name not in names:
             continue
         try:
@@ -71,14 +118,21 @@ def preflight_sets(names=None):
             if not cases:
                 bad.append(f"{name}: no cases")
                 continue
-            for case in {c["family"]: c for c in cases}.values():   # one per family: each reads its own files
-                if request is None:
-                    holdout_v3.request_v3(case, "preflight")
-                else:
-                    request(case, "preflight")
+            first = {}
+            for c in cases:   # one per family: each reads its own files
+                first.setdefault(c["family"], []).append(c)
+            for fam, group in first.items():
+                for case in group:   # the first case that is sent: a not_sent one never builds the turn itself
+                    if request is None:
+                        holdout_v3.request_v3(case, "preflight")
+                        break
+                    if "not_sent" not in request(case, "preflight"):
+                        break
+                else:   # every case of the family is answered with no model: its turn was never built here
+                    bad.append(f"{name}: family {fam} has no case a model is sent")
         except (Exception, SystemExit) as e:   # holdout_v3.wire_tools exits on a source tree that is not 3.3.1
             bad.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
-    return bad
+    return list(dict.fromkeys(bad))   # local at three windows fails three times alike: once is the news
 
 
 def eval_path(run_dir, model, name, k):
@@ -110,7 +164,7 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
     def one(case, request, score):
         if stop.is_set():   # the set is ending: queued jobs return at once instead of billing their retries
             return None
-        t0 = time.time()
+        t0, extra = time.time(), {}
         for attempt in (1, 2):
             try:
                 if request is None:   # held-out v3: the job's steps in order, stopping at the first failed one
@@ -118,8 +172,17 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
                         case, model, lambda p, b: client.post(p, b, timeout=900))
                 else:
                     req = request(case, model)
+                    if "not_sent" in req:   # held-out local: Grux 3.3.1 answers this message itself, no model
+                        return {"case": case["id"], "family": case["family"], "status": "not_sent",
+                                "why": req["not_sent"], "think": suite.THINK}
                     raw = client.post(req["path"], req["body"], timeout=900)
-                    ok, why, got = score(case, raw)
+                    if getattr(score, "takes_request", False):   # eval_local's local row: what that turn offered
+                        ok, why, got = score(case, raw, req)
+                        extra = {"offered": req["offered"], "prompt_tokens": raw.get("prompt_eval_count"),
+                                 "out_tokens": raw.get("eval_count"),
+                                 "tool_list": "stable" if req["stable"] else "ranked: " + req["why_ranked"]}
+                    else:
+                        ok, why, got = score(case, raw)
                     steps = None
                 break
             except Exception as e:
@@ -136,6 +199,7 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
                "got": got, "s": round(time.time() - t0, 2), "think": suite.THINK}
         if steps is not None:
             row["steps"] = steps
+        row.update(extra)
         return row
 
     # set by set, its passes together: one model load per context size (v3 runs at 65,536, the rest at 16,384)
@@ -154,7 +218,8 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
                 for r in pool.map(lambda c: one(c, request, score), todo):
                     if r is None:
                         continue
-                    seen += 1
+                    if r["status"] != "not_sent":   # sent jobs only: the early check means the first jobs the model got
+                        seen += 1
                     if r["status"] == "skipped":
                         skips.append(r)
                         if len(skips) > skip_max(len(cases)) or (len(todo) > EARLY_ERRORS and len(skips) == seen == EARLY_ERRORS):
@@ -176,9 +241,12 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
                 rows.append(json.loads(line))
             except ValueError:
                 pass
-        skipped = sum(r.get("status") == "skipped" for r in rows)
-        log(f"{model} {name} pass {k}: {sum(r['pass'] for r in rows)}/{len(rows)} pass"
-            + (f", {skipped} SKIPPED (counted as fails)" if skipped else ""), run_dir)
+        sent = [r for r in rows if r.get("status") != "not_sent"]   # outside the pass rate, as eval_local writes them
+        skipped = sum(r.get("status") == "skipped" for r in sent)
+        log(f"{model} {name} pass {k}: {sum(bool(r.get('pass')) for r in sent)}/{len(sent)} pass"
+            + (f", {skipped} SKIPPED (counted as fails)" if skipped else "")
+            + (f", {len(rows) - len(sent)} not sent (3.3.1 answers them with no model)" if len(rows) > len(sent) else ""),
+            run_dir)
 
 
 def train(box, a, run_dir):
@@ -345,7 +413,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                                           "messages": [{"role": "user", "content": "hi"}],
                                           "options": {"num_predict": 4}}, timeout=1800)
                 log(f"{name}: warm in {time.time() - w0:.0f} s (first nvfp4 call compiles kernels)", run_dir)
-                score_model(client, name, run_dir, a.parallel, a.passes)
+                score_model(client, name, run_dir, a.parallel, a.passes, sets=sets_for(HF_TIER.get(a.model)))
             if a.pull:   # only the trained model: a base pack is the public base, never worth the disk (Pro, 2026-11-17)
                 pulled = pull_model(box, tag, run_dir)
                 try:   # a record of the pull must never fail a scored run either
@@ -503,8 +571,10 @@ def main():
     ap.add_argument("--passes", type=int, default=3, help="score every set this many times (the charter's reruns)")
     ap.add_argument("--tag", default="", help="Ollama name for the trained model (sweeps need one each)")
     ap.add_argument("--skip-base", action="store_true", help="another run of the sweep scores this base")
+    ap.add_argument("--pull", dest="pull", action="store_true",
+                    help="also bring the trained model's Ollama pack here, for a Mac's own latency and memory check")
     ap.add_argument("--no-pull", dest="pull", action="store_false",
-                    help="keep only the adapter; a winner is rebuilt later (bounded space)")
+                    help="the default since 2026-12-01 (held-out local is scored on the box); kept for old launchers")
     ap.add_argument("--micro", type=int, default=8, help="examples per forward pass")
     ap.add_argument("--micro-tokens", type=int, default=48000, help="token ceiling per forward pass")
     ap.add_argument("--seed", type=int, default=7, help="box_train.py --seed: LoRA init and data draws (Gate 1 noise)")
@@ -513,7 +583,9 @@ def main():
     ap.add_argument("--charter", default="", help="swing charter file the meter checks before a GPU box")
     ap.add_argument("--owner", default="grux", help="grux.factory owner label on every box")
     ap.add_argument("--data-scan-vocab", default="", help="identity vocabulary files for s2/data_scan.py (colon list)")
+    ap.set_defaults(pull=False)
     a = ap.parse_args()
+    tier = HF_TIER.get(a.model)   # held-out local only for a Grux tier (one_box): its window is the tier's Mac
     lease.install()   # SIGTERM becomes SystemExit from the first create on, so box_loop's finally settles it
     run_dir = os.path.abspath(a.run)
     os.makedirs(run_dir, exist_ok=True)
@@ -526,7 +598,8 @@ def main():
         # it was, so a finished tier still reads as scored.
         log("STOP: seed refused: " + why, run_dir)
         sys.exit(9)
-    json.dump({**vars(a), "tag": tag, "base_tag": base_tag, "holdout_sha": "1623e0e7", "think": suite.THINK,
+    json.dump({**vars(a), "tag": tag, "base_tag": base_tag,
+               "holdout_sha": "1623e0e7", "think": suite.THINK, "local_window": LOCAL_WINDOW.get(tier),
                "train_rows": sum(1 for _ in open(a.data))}, open(os.path.join(run_dir, "manifest.json"), "w"), indent=1)
     if a.until == "all":   # scoring runs on this machine against the box: prove every set builds before paying
         bad = preflight_sets()

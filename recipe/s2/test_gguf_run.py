@@ -409,7 +409,7 @@ t.SETS = {"holdout": (lambda: V1, t.holdout.request_holdout, t.holdout.score_hol
           "s1": (lambda: S1, t.suite.request, t.suite.score), "holdout_v3": (lambda: V3, None, None)}
 g.SHIPPED.clear()
 g.SHIPPED["2b"] = saved["2b"]
-SA = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=2)
+SA = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=2, shipped_sets=["holdout", "holdout_v2", "s1"])
 wrong = Shipped("deadbeef" * 8)
 g.run_shipped(wrong, SA, SA.shipped_run)
 st = g.status(SA.shipped_run).get("shipped-2b", {})
@@ -422,8 +422,60 @@ g.run_shipped(right, SA, SA.shipped_run)
 st = g.status(SA.shipped_run).get("shipped-2b", {})
 check("... and the right digest is scored on v1, v2 and S1 only, every pass, under shipped-<tier>",
       st.get("stage") == "scored" and sorted(n for n in os.listdir(SA.shipped_run) if n.startswith("eval-")) == sorted(
-          os.path.basename(t.eval_path(SA.shipped_run, "shipped-2b", s, k)) for s in g.SHIPPED_SETS for k in (1, 2)),
+          os.path.basename(t.eval_path(SA.shipped_run, "shipped-2b", s, k)) for s in SA.shipped_sets for k in (1, 2)),
       str(sorted(os.listdir(SA.shipped_run))))
+prev = g.status(SA.shipped_run)["shipped-2b"]
+SL = argparse.Namespace(shipped_run=SA.shipped_run, parallel=2, passes=1, shipped_sets=["local"])
+check("a shipped tag scored before held-out local is still to do for a default run", g.shipped_todo(
+    argparse.Namespace(shipped_run=SA.shipped_run, shipped_sets=list(g.SHIPPED_SETS))) == ["2b"])
+g.run_shipped(right, SL, SL.shipped_run)
+st = g.status(SL.shipped_run)["shipped-2b"]
+check("a --shipped-sets local run adds local to the label's record and keeps its sets and chat p95",
+      st.get("stage") == "scored" and st.get("sets") == ["holdout", "holdout_v2", "s1", "local"]
+      and st.get("chat_p95") == prev.get("chat_p95") and prev.get("chat_p95"), str(st)[:300])
+check("... so the next default run buys no box for it", g.shipped_todo(
+    argparse.Namespace(shipped_run=SA.shipped_run, shipped_sets=list(g.SHIPPED_SETS))) == [])
+
+
+SR = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=1, shipped_sets=["local"])
+rec = {"stage": "scored", "why": "v1, v2 and S1 scored", "sets": ["holdout", "holdout_v2", "s1"], "chat_p95": {"p95_s": 1.0}}
+g.mark_shipped(SR.shipped_run, "shipped-2b", rec.pop("stage"), rec.pop("why"), **rec)
+g.run_shipped(wrong, SR, SR.shipped_run)   # local still to do, and the probe refuses the tag (registry drift)
+st = g.status(SR.shipped_run)["shipped-2b"]
+check("a refused probe keeps the label's sets and chat p95", st.get("stage") == "refused"
+      and st.get("sets") == ["holdout", "holdout_v2", "s1"] and st.get("chat_p95") == {"p95_s": 1.0}, str(st)[:300])
+g.run_shipped(right, SR, SR.shipped_run)
+st = g.status(SR.shipped_run)["shipped-2b"]
+check("... so a narrow rerun after it still records every set, and the old chat p95",
+      st.get("sets") == ["holdout", "holdout_v2", "s1", "local"] and st.get("chat_p95") == {"p95_s": 1.0}, str(st)[:200])
+check("a label scored before its status named sets keeps them through a refusal",
+      g.kept({"stage": "scored"}) == {"sets": list(g.OLD_SHIPPED_SETS)} and g.kept({"stage": "refused"}) == {})
+
+
+class Damaged(Shipped):
+    """Pulls and lists the tag, then fails every chat: the model, not the box."""
+    deleted = []
+
+    def post(self, path, body, timeout=None):
+        if path == "/api/chat":
+            raise RuntimeError("500 model runner crashed")
+        return Shipped.post(self, path, body, timeout)
+
+    def _req(self, method, path, body=None, timeout=None):
+        self.deleted.append(body.get("model"))
+        return {}
+
+
+SD = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=1, passes=1, shipped_sets=["local"])
+try:
+    g.run_shipped(Damaged(right.digest), SD, SD.shipped_run)
+    raised = ""
+except Exception as e:
+    raised = f"{type(e).__name__}: {e}"
+st = g.status(SD.shipped_run).get("shipped-2b", {})
+check("a shipped tag the model fails on is marked damaged and the box goes on to the next tag",
+      not raised and st.get("stage") == "damaged" and st.get("stage") not in g.FINAL, raised or str(st)[:200])
+check("... and its copy on the box is deleted", Damaged.deleted == [g.SHIPPED_TAG.format("2b")], str(Damaged.deleted))
 g.SHIPPED.clear()
 g.SHIPPED.update(saved)
 t.SETS = dict(REAL_SETS)
@@ -524,13 +576,24 @@ check("a pack that turns out bigger than the free disk is skipped after packing,
       st == "done" and box.gets == [] and any("pack_ollama" in c for c in box.cmds)
       and json.load(open(os.path.join(rd, "pull.json")))["pull"].startswith("skipped:"), f"{st} {box.gets}")
 
-GA = argparse.Namespace(pull_pro=False)
+GA = argparse.Namespace(pull=[])
 payload = b"gguf bytes"
 sha = hashlib.sha256(payload).hexdigest()
 box = Box(payload=payload)
 td = tempfile.mkdtemp()
 check("the Pro GGUF is not pulled by default", g.fetch_gguf(box, "pro", td, "/w/g.gguf", sha, GA).startswith("not pulled")
       and box.gets == [])
+_floor = t.DISK_FLOOR
+t.DISK_FLOOR = 0   # all the room there is: still no download unless --pull names the tier
+r = g.fetch_gguf(box, "9b", td, "/w/g.gguf", sha, GA)
+t.DISK_FLOOR = _floor
+check("no GGUF is pulled by default, even with room: every score is the box's (2026-12-01)",
+      r.startswith("not pulled: scored on the box") and box.gets == [] and not os.listdir(td), r)
+check("--pull-pro still means the Pro (an older launcher's flag)",
+      g.parse_args(["--run", td, "--train-root", td, "--pull-pro"]).pull == ["pro"]
+      and g.parse_args(["--run", td, "--train-root", td, "--pull", "9b", "--pull-pro"]).pull == ["9b", "pro"]
+      and g.parse_args(["--run", td, "--train-root", td]).pull == [])
+GA = argparse.Namespace(pull=["2b", "4b"])   # the download path itself, for tiers named in --pull
 check("a download leaves at least 20 GB free here (the 2026-11-18 rule)", t.DISK_FLOOR == 20e9, t.DISK_FLOOR)
 _floor = t.DISK_FLOOR
 t.DISK_FLOOR = 1e18
@@ -674,7 +737,7 @@ def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False
     StubTB.made, StubTB.host, StubTB.gone_ = [], host, gone
     a = argparse.Namespace(run=tempfile.mkdtemp(), train_root=tempfile.mkdtemp(), shipped_run=tempfile.mkdtemp(),
                            meter=fake_meter.name, meter_lane="test", max_minutes=60, owner="test", gpu="H200",
-                           pro_gpu="RTX-5090", cap=cap, pro_cap=cap)
+                           pro_gpu="RTX-5090", cap=cap, pro_cap=cap, shipped_sets=list(g.SHIPPED_SETS))
     for tier in tiers:
         os.makedirs(os.path.join(a.train_root, tier))
         json.dump({"tag": "grux-m"}, open(os.path.join(a.train_root, tier, "manifest.json"), "w"))
@@ -806,7 +869,7 @@ check("the run is not done when a group or a tier did not finish",
 tr3 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr3, "pro"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr3, "pro", "manifest.json"), "w"))
-TA = argparse.Namespace(train_root=tr3, quant={"pro": "Q4_K_M"}, serial_chat=["pro"], pull_pro=False, passes=1)
+TA = argparse.Namespace(train_root=tr3, quant={"pro": "Q4_K_M"}, serial_chat=["pro"], pull=[], passes=1)
 saved_fns = (g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat)
 g.build_tier = lambda *x: {"gguf": "/w/g.gguf", "gguf_sha256": "0" * 64}
 g.check_import = lambda *x: None
@@ -833,6 +896,18 @@ g.serial_chat = lambda *x: None
 st = g.run_tier(ConvertFails(), Perfect(), "pro", TA, {"library": {}, "modelfile": {"pro": mf}}, {}, root)
 check("... and once the serial chat pass is in, the tier is scored and final",
       st == "scored" and g.status(os.path.join(tr3, "pro"))["stage"] == "scored", str(g.status(os.path.join(tr3, "pro"))))
+tr4 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr4, "9b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr4, "9b", "manifest.json"), "w"))
+TB = argparse.Namespace(train_root=tr4, quant={"9b": "Q4_K_M"}, serial_chat=[], pull=["9b"], passes=1)
+at_pull, real_fetch = [], g.fetch_gguf
+g.fetch_gguf = lambda box, tier, d, *x: (at_pull.append(g.status(d).get("stage")), "pulled /w/g.gguf")[1]
+st = g.run_tier(ConvertFails(), Perfect(), "9b", TB, {"library": {}, "modelfile": {"9b": mf}}, {}, root)
+g.fetch_gguf = real_fetch
+fin = g.status(os.path.join(tr4, "9b"))
+check("a tier is not \"scored\" while its GGUF is being pulled, and is once the pull is in (2026-11-29)",
+      at_pull == [None] and st == "scored" and fin.get("stage") == "scored"
+      and fin.get("gguf_download") == "pulled /w/g.gguf", f"{at_pull} {st} {fin}")
 g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat = saved_fns
 
 # --------------------------------------------------------------------------- 10. a GPU shortage is waited out
