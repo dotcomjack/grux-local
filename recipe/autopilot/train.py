@@ -158,6 +158,7 @@ def main():
     cmd = [sys.executable, os.path.join(common.RECIPE, "s2", "train_run.py"), "--run", run_dir, "--model", hf,
            "--data", data, "--rank", str(cfg["train"]["rank"]), "--epochs", str(cfg["train"]["epochs"]),
            "--cap", str(TRAIN_CAP_USD), "--tag", tag, "--skip-base", "--gpu", a.gpu,
+           "--pull",   # the Mini gate request untars this pack (pack_refusal); train_run pulls none unless asked
            "--meter", common.SPEND_TOOL, "--meter-lane", common.LANE, "--charter", common.CHARTER, "--owner", common.OWNER, "--data-scan-vocab", vocab]
     print("train command:", " ".join(cmd))
     if a.dry_run:

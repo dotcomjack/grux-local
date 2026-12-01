@@ -488,7 +488,7 @@ pre = train_run.preflight_sets()
 check("7 train_run's scoring preflight builds held-out v4 here", not [x for x in pre if x.startswith("holdout_v4")],
       str(pre))
 check("7 gguf_run still compares a GGUF tier on the four sets it did before v4",
-      gguf_run.GGUF_SETS == ("holdout_v3", "holdout", "holdout_v2", "s1"))
+      gguf_run.COMPARED_SETS == ("holdout_v3", "holdout", "holdout_v2", "s1") and "holdout_v4" not in gguf_run.GGUF_SETS)
 real_v4 = train_run.SETS["holdout_v4"]
 train_run.SETS["holdout_v4"] = (lambda: [], None, None)   # v4 cannot build on this launcher
 pre_all = train_run.preflight_sets()

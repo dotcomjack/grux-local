@@ -57,9 +57,13 @@ TIERS = {"2b": ("Qwen/Qwen3.5-2B", "qwen3.5:2b"), "4b": ("Qwen/Qwen3.5-4B", "qwe
 HOST_NEEDS = {"2b": (16, 60), "4b": (24, 80), "9b": (40, 120), "pro": (80, 250)}
 SHIPPED = {"2b": "601cd23c66ef", "4b": "1de6472396f2", "9b": "357e4bd45ff0"}
 SHIPPED_TAG = "gruxai.com/grux/grux-local:{}"
-SHIPPED_SETS = ("holdout", "holdout_v2", "s1")   # their v3 is scored on its own (eval_run --set holdout_v3)
-GGUF_SETS = ("holdout_v3", "holdout", "holdout_v2", "s1")   # the sets a GGUF tier is compared on (train_run.SETS also
-# scores held-out v4, which the MLX rows of tiers trained before it do not have)
+SHIPPED_SETS = ("holdout", "holdout_v2", "s1", "local")   # their v3 is scored on its own (eval_run --set holdout_v3)
+COMPARED_SETS = ("holdout_v3", "holdout", "holdout_v2", "s1")   # the sets a GGUF tier is compared with its MLX build on
+# (train_run.SETS also scores held-out v4, which the MLX rows of tiers trained before it do not have)
+# Scored on every GGUF tier: the compared sets, then held-out local, the Mac app's own chat turn at the tier's Mac window
+# (train_run.local_set). Scored on the box, so no GGUF has to come to this machine to be judged (2026-12-01: 4 of 5
+# overnight GGUFs were refused a download for disk, and one that landed was read 5 minutes early and dropped).
+GGUF_SETS = COMPARED_SETS + ("local",)
 # daytona 0.231.1's GpuType values (read 2026-11-17); preflight uses the SDK's own enum when it is installed.
 GPU_TYPES_SDK = "0.231.1"
 GPU_TYPES = ("H100", "H200", "B200", "B300", "L40S", "RTX-PRO-6000", "RTX-4090", "RTX-5090", "MI355X")
@@ -260,7 +264,7 @@ def preflight(a, fetch=default_fetch):
         if man.get("model") != TIERS[tier][0]:
             bad.append(f"{tier}: trained from {man.get('model')}, expected {TIERS[tier][0]}")
         missing = [os.path.basename(train_run.eval_path(d, man.get("tag", ""), name, k))
-                   for name in GGUF_SETS for k in range(1, a.passes + 1)
+                   for name in COMPARED_SETS for k in range(1, a.passes + 1)
                    if not os.path.exists(train_run.eval_path(d, man.get("tag", ""), name, k))]
         if missing:
             bad.append(f"{tier}: {len(missing)} MLX row files missing to compare with (first {missing[0]})")
@@ -347,7 +351,13 @@ def tool_probe(client, model):
     return True, f"{case['id']}: called {names}"
 
 
-def evaluate(client, model, tier_dir, mlx_tag, a):
+def tally(rows_):
+    """[passed, scored]: a not_sent row (held-out local: 3.3.1 answers it with no model) is outside the rate."""
+    sent = [x for x in rows_ if x.get("status") != "not_sent"]
+    return [sum(bool(x.get("pass")) for x in sent), len(sent)]
+
+
+def evaluate(client, model, tier_dir, mlx_tag, a, tier=None):
     """The kill rule, then (if it passes) the full scoring. Returns the stage: "killed" and "damaged" are written to
     gguf-status.json here; "scored" is written by run_tier after the rest of the tier's work. BoxGone
     propagates (a new box reruns the tier); SetDamaged in the limited pass stops the tier (the model, not the box)."""
@@ -375,22 +385,22 @@ def evaluate(client, model, tier_dir, mlx_tag, a):
     if kill:
         set_status(tier_dir, "killed", why)
         return "killed"
+    sets = train_run.sets_for(tier)   # held-out local only for a known tier: its window is that tier's Mac
     try:   # v3 first and on its own, so the GPU is sampled while its 65,536-token load is still the loaded one
         train_run.score_model(client, model, tier_dir, a.parallel, a.passes,
-                              sets={k: v for k, v in train_run.SETS.items() if k == "holdout_v3"})
+                              sets={k: v for k, v in sets.items() if k == "holdout_v3"})
         gpu_sample(client, model, tier_dir, "v3_full")
         train_run.score_model(client, model, tier_dir, a.parallel, a.passes,
-                              sets={k: v for k, v in train_run.SETS.items() if k in GGUF_SETS and k != "holdout_v3"})
+                              sets={k: v for k, v in sets.items() if k in GGUF_SETS and k != "holdout_v3"})
     except train_run.SetDamaged as e:
         set_status(tier_dir, "damaged", f"full scoring: {e}")
         return "damaged"
     summary = {}
-    for name in GGUF_SETS:
+    for name in [n for n in GGUF_SETS if n in sets]:
         for k in range(1, a.passes + 1):
             r = rows(train_run.eval_path(tier_dir, model, name, k))
-            mr = rows(train_run.eval_path(tier_dir, mlx_tag, name, k))
-            summary[f"{name}-pass{k}"] = {"gguf": [sum(bool(x.get("pass")) for x in r), len(r)],
-                                          "mlx": [sum(bool(x.get("pass")) for x in mr), len(mr)]}
+            mr = rows(train_run.eval_path(tier_dir, mlx_tag, name, k))   # an MLX build scored before local has none
+            summary[f"{name}-pass{k}"] = {"gguf": tally(r), "mlx": tally(mr)}
     s1 = [train_run.eval_path(tier_dir, model, "s1", k) for k in range(1, a.passes + 1)]
     s1_mlx = [train_run.eval_path(tier_dir, mlx_tag, "s1", k) for k in range(1, a.passes + 1)]
     p = {"gguf": chat_p95(s1), "mlx": chat_p95(s1_mlx), "parallel": a.parallel}
@@ -434,9 +444,10 @@ def on_gpu_whole(client, model):
 
 
 def fetch_gguf(box, tier, tier_dir, remote, sha, a):
-    """Bring the GGUF here only when the disk allows (size plus train_run.DISK_FLOOR); never the Pro's by default."""
-    if tier == "pro" and not a.pull_pro:
-        return "not pulled: the Pro GGUF stays on the box unless --pull-pro"
+    """Bring the GGUF here only for a tier named in --pull (a Mac's own latency and memory check of a finalist), and
+    only when the disk allows (size plus train_run.DISK_FLOOR). Every score, held-out local included, is the box's."""
+    if tier not in a.pull:
+        return f"not pulled: scored on the box; --pull {tier} brings it here for a Mac check"
     dest = os.path.join(tier_dir, os.path.basename(remote))
     try:
         code, size = box.sh(f"stat -c %s {remote}", timeout=60)
@@ -563,31 +574,34 @@ def run_tier(box, client, tier, a, facts, host_info, root):
     if why or why_not:
         set_status(tier_dir, "stopped", why or why_not)
         return "stopped"
-    stage = evaluate(client, model, tier_dir, mlx_tag, a)
+    stage = evaluate(client, model, tier_dir, mlx_tag, a, tier)
     if stage == "scored" and tier in a.serial_chat:
         serial_chat(client, model, tier_dir)   # a box lost here leaves the tier unfinished: a new box redoes it
-    if stage == "scored":   # final only now: every scored row is already written, so a rerun rescoring costs a rebuild
-        set_status(tier_dir, "scored", "every set scored" + (", serial chat pass in" if tier in a.serial_chat else ""),
-                   passes=a.passes)
     pulled = (fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a) if stage == "scored"
               else f"not pulled: the tier is {stage}")
     open(os.path.join(tier_dir, f"Modelfile.{model}"), "w").write(
         facts["modelfile"][tier].replace("{gguf}", "./" + os.path.basename(built["gguf"])))
     update_manifest(tier_dir, gguf_download=pulled)
     log(f"{tier}: GGUF {pulled}", tier_dir)
+    if stage == "scored":   # final only now, after the pull: a reader of "scored" finds the GGUF already here or never
+        # coming (2026-11-29: "scored" was written at 12:19, the 9B's pull landed at 12:24, and a chain reading the
+        # status in between dropped the tier). Every scored row is written, so a rerun rescoring costs a rebuild.
+        set_status(tier_dir, "scored", "every set scored" + (", serial chat pass in" if tier in a.serial_chat else ""),
+                   passes=a.passes, gguf_download=pulled)
     box.sh(f"ollama rm {model}; rm -rf /workspace/gguf", timeout=600)
     return stage
 
 
 def run_shipped(client, a, root):
-    """The shipped tags on v1, v2 and S1, digest checked on the box too (refused on a mismatch, nothing scored).
+    """The shipped tags on --shipped-sets (v1, v2, S1 and held-out local at each tier's own Mac window), digest checked
+    on the box too (refused on a mismatch, nothing scored).
     A pull or probe that fails for any reason (a box evicted or capped mid-pull included) marks that tag "refused"
     with the reason and this box moves on: "refused" is not final, so the run exits 5 and a rerun scores it."""
     d = a.shipped_run
-    sets = {k: train_run.SETS[k] for k in SHIPPED_SETS}
     for t, want in SHIPPED.items():
+        sets = {k: v for k, v in train_run.sets_for(t).items() if k in a.shipped_sets}
         tag, label = SHIPPED_TAG.format(t), f"shipped-{t}"
-        if status(d).get(label, {}).get("stage") in FINAL:
+        if shipped_done(status(d).get(label, {}), a.shipped_sets):
             continue
         try:
             pulled = client.post("/api/pull", {"model": tag, "stream": False}, timeout=3600).get("status")
@@ -599,9 +613,11 @@ def run_shipped(client, a, root):
             mark_shipped(d, label, "refused", why_not, probe=info)
             continue
         train_run.score_model(client, tag, d, a.parallel, a.passes, sets=sets, label=label)
-        p = chat_p95([train_run.eval_path(d, label, "s1", k) for k in range(1, a.passes + 1)])
-        log(f"{tag}: chat p95 {p['p95_s']} s over {p['n']} requests at parallel {a.parallel}", d)
-        mark_shipped(d, label, "scored", "v1, v2 and S1 scored", probe=info, chat_p95=dict(p, parallel=a.parallel))
+        p = chat_p95([train_run.eval_path(d, label, "s1", k) for k in range(1, a.passes + 1)]) if "s1" in sets else {}
+        if p:
+            log(f"{tag}: chat p95 {p['p95_s']} s over {p['n']} requests at parallel {a.parallel}", d)
+        mark_shipped(d, label, "scored", ", ".join(sets) + " scored", probe=info, sets=list(sets),
+                     **({"chat_p95": dict(p, parallel=a.parallel)} if p else {}))
         try:
             client._req("DELETE", "/api/delete", {"model": tag}, timeout=120)
         except Exception:
@@ -616,10 +632,19 @@ def mark_shipped(d, label, stage, why, **extra):
         json.dump(all_, open(p, "w"), indent=1)
 
 
+OLD_SHIPPED_SETS = ("holdout", "holdout_v2", "s1")   # what a shipped label scored before its status named its sets
+
+
+def shipped_done(st, want):
+    """A shipped label is done when it is final and its status names every set this run wants scored: one scored
+    before held-out local was a shipped set is scored again for local alone (its other rows are skipped)."""
+    return st.get("stage") in FINAL and set(want) <= set(st.get("sets", OLD_SHIPPED_SETS))
+
+
 def shipped_todo(a):
-    """The shipped labels not yet in a final stage."""
+    """The shipped labels not yet done for this run's --shipped-sets."""
     done = status(a.shipped_run) if os.path.exists(os.path.join(a.shipped_run, "gguf-status.json")) else {}
-    return [t for t in SHIPPED if done.get(f"shipped-{t}", {}).get("stage") not in FINAL]
+    return [t for t in SHIPPED if not shipped_done(done.get(f"shipped-{t}", {}), a.shipped_sets)]
 
 
 def has_work(a, tiers, shipped):
@@ -832,6 +857,31 @@ def run_group(a, gpu, tiers, shipped, facts, root):
     return status_
 
 
+def local_gaps(a, tiers, shipped):
+    """A tier, or a shipped tag asked for local, that is "scored" without a full pass 1 of held-out local. A rerun skips
+    a final tier, so a tier scored before local was a box set (2026-12-01) would otherwise exit 0 with no local row."""
+    n, out = len(train_run.holdout_local.cases()), []
+    for t, st in tiers.items():
+        if st.get("stage") != "scored":
+            continue
+        d = os.path.join(a.train_root, t)
+        try:
+            model = gguf_model(json.load(open(os.path.join(d, "manifest.json")))["tag"])
+        except (OSError, ValueError, KeyError) as e:
+            out.append(f"{t}: scored, but its model name is unreadable ({type(e).__name__})")
+            continue
+        have = {r.get("case") for r in rows(train_run.eval_path(d, model, "local", 1))}
+        if len(have) < n:
+            out.append(f"{t}: scored with {len(have)} of {n} held-out local rows (scored before local was a box set: "
+                       "move its gguf-status.json aside and rerun to rebuild and score it)")
+    for label, st in shipped.items():
+        if "local" in a.shipped_sets and st.get("stage") == "scored":
+            have = {r.get("case") for r in rows(train_run.eval_path(a.shipped_run, label, "local", 1))}
+            if len(have) < n:
+                out.append(f"{label}: scored with {len(have)} of {n} held-out local rows")
+    return out
+
+
 def verdict(result, tiers, shipped=None):
     """What keeps the run from exiting 0: a group that did not finish, a tier or shipped tag that was not scored.
     "killed" is a result (the kill rule did its job, its reason is recorded) and exits 0; "stopped" (a failed build,
@@ -860,7 +910,10 @@ def parse_args(argv=None):
     ap.add_argument("--kill-points", type=float, default=15.0,
                     help="stop a tier whose limited pass is more than this many points under its MLX build")
     ap.add_argument("--serial-chat", default="pro", help="tiers that also get a one-at-a-time chat latency pass")
-    ap.add_argument("--pull-pro", action="store_true", help="also download the Pro GGUF (about 21 GB)")
+    ap.add_argument("--pull", default="", help="tiers whose GGUF comes here for a Mac check, e.g. 9b (default none: "
+                    "every score, held-out local included, is the box's)")
+    ap.add_argument("--pull-pro", action="store_true", help="same as adding pro to --pull (about 21 GB)")
+    ap.add_argument("--shipped-sets", default=",".join(SHIPPED_SETS), help="sets the shipped tags are scored on")
     ap.add_argument("--cap", type=float, default=30.0, help="dollars for the --gpu box group (plan: about $28)")
     ap.add_argument("--pro-cap", type=float, default=15.0, help="dollars for the --pro-gpu box group (plan: about $14)")
     ap.add_argument("--max-minutes", type=int, default=480)
@@ -886,6 +939,11 @@ def parse_args(argv=None):
             default = part
     a.quant = {t: per.get(t, default) for t in TIERS}
     a.serial_chat = [t for t in a.serial_chat.split(",") if t]
+    a.pull = [t for t in a.pull.split(",") if t] + (["pro"] if a.pull_pro else [])
+    a.shipped_sets = [s for s in a.shipped_sets.split(",") if s]
+    unknown = [t for t in a.pull if t not in TIERS] + [s for s in a.shipped_sets if s not in SHIPPED_SETS]
+    if unknown:
+        ap.error(f"unknown --pull tiers or --shipped-sets {unknown}; tiers {list(TIERS)}, sets {list(SHIPPED_SETS)}")
     a.gpu_of = {t: (a.pro_gpu if t == "pro" else a.gpu) for t in a.tiers}
     if a.shipped:
         a.gpu_of.setdefault("shipped", a.gpu)
@@ -955,7 +1013,8 @@ def main(argv=None):
                 os.remove(os.path.join(a.train_root, t, n))
     log(f"FINISHED: {result}; spent {[(g, round(a.spent_of(g), 2)) for g in groups]}", a.run)
     shipped_st = status(a.shipped_run)
-    bad = verdict(result, tiers, {f"shipped-{t}": shipped_st.get(f"shipped-{t}", {}) for t in SHIPPED} if a.shipped else {})
+    shipped_now = {f"shipped-{t}": shipped_st.get(f"shipped-{t}", {}) for t in SHIPPED} if a.shipped else {}
+    bad = verdict(result, tiers, shipped_now) + local_gaps(a, tiers, shipped_now)
     if bad:
         log("NOT DONE: " + " | ".join(bad), a.run)
         sys.exit(5)

@@ -409,7 +409,7 @@ t.SETS = {"holdout": (lambda: V1, t.holdout.request_holdout, t.holdout.score_hol
           "s1": (lambda: S1, t.suite.request, t.suite.score), "holdout_v3": (lambda: V3, None, None)}
 g.SHIPPED.clear()
 g.SHIPPED["2b"] = saved["2b"]
-SA = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=2)
+SA = argparse.Namespace(shipped_run=tempfile.mkdtemp(), parallel=2, passes=2, shipped_sets=["holdout", "holdout_v2", "s1"])
 wrong = Shipped("deadbeef" * 8)
 g.run_shipped(wrong, SA, SA.shipped_run)
 st = g.status(SA.shipped_run).get("shipped-2b", {})
@@ -422,7 +422,7 @@ g.run_shipped(right, SA, SA.shipped_run)
 st = g.status(SA.shipped_run).get("shipped-2b", {})
 check("... and the right digest is scored on v1, v2 and S1 only, every pass, under shipped-<tier>",
       st.get("stage") == "scored" and sorted(n for n in os.listdir(SA.shipped_run) if n.startswith("eval-")) == sorted(
-          os.path.basename(t.eval_path(SA.shipped_run, "shipped-2b", s, k)) for s in g.SHIPPED_SETS for k in (1, 2)),
+          os.path.basename(t.eval_path(SA.shipped_run, "shipped-2b", s, k)) for s in SA.shipped_sets for k in (1, 2)),
       str(sorted(os.listdir(SA.shipped_run))))
 g.SHIPPED.clear()
 g.SHIPPED.update(saved)
@@ -524,13 +524,24 @@ check("a pack that turns out bigger than the free disk is skipped after packing,
       st == "done" and box.gets == [] and any("pack_ollama" in c for c in box.cmds)
       and json.load(open(os.path.join(rd, "pull.json")))["pull"].startswith("skipped:"), f"{st} {box.gets}")
 
-GA = argparse.Namespace(pull_pro=False)
+GA = argparse.Namespace(pull=[])
 payload = b"gguf bytes"
 sha = hashlib.sha256(payload).hexdigest()
 box = Box(payload=payload)
 td = tempfile.mkdtemp()
 check("the Pro GGUF is not pulled by default", g.fetch_gguf(box, "pro", td, "/w/g.gguf", sha, GA).startswith("not pulled")
       and box.gets == [])
+_floor = t.DISK_FLOOR
+t.DISK_FLOOR = 0   # all the room there is: still no download unless --pull names the tier
+r = g.fetch_gguf(box, "9b", td, "/w/g.gguf", sha, GA)
+t.DISK_FLOOR = _floor
+check("no GGUF is pulled by default, even with room: every score is the box's (2026-12-01)",
+      r.startswith("not pulled: scored on the box") and box.gets == [] and not os.listdir(td), r)
+check("--pull-pro still means the Pro (an older launcher's flag)",
+      g.parse_args(["--run", td, "--train-root", td, "--pull-pro"]).pull == ["pro"]
+      and g.parse_args(["--run", td, "--train-root", td, "--pull", "9b", "--pull-pro"]).pull == ["9b", "pro"]
+      and g.parse_args(["--run", td, "--train-root", td]).pull == [])
+GA = argparse.Namespace(pull=["2b", "4b"])   # the download path itself, for tiers named in --pull
 check("a download leaves at least 20 GB free here (the 2026-11-18 rule)", t.DISK_FLOOR == 20e9, t.DISK_FLOOR)
 _floor = t.DISK_FLOOR
 t.DISK_FLOOR = 1e18
@@ -674,7 +685,7 @@ def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False
     StubTB.made, StubTB.host, StubTB.gone_ = [], host, gone
     a = argparse.Namespace(run=tempfile.mkdtemp(), train_root=tempfile.mkdtemp(), shipped_run=tempfile.mkdtemp(),
                            meter=fake_meter.name, meter_lane="test", max_minutes=60, owner="test", gpu="H200",
-                           pro_gpu="RTX-5090", cap=cap, pro_cap=cap)
+                           pro_gpu="RTX-5090", cap=cap, pro_cap=cap, shipped_sets=list(g.SHIPPED_SETS))
     for tier in tiers:
         os.makedirs(os.path.join(a.train_root, tier))
         json.dump({"tag": "grux-m"}, open(os.path.join(a.train_root, tier, "manifest.json"), "w"))
@@ -806,7 +817,7 @@ check("the run is not done when a group or a tier did not finish",
 tr3 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr3, "pro"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr3, "pro", "manifest.json"), "w"))
-TA = argparse.Namespace(train_root=tr3, quant={"pro": "Q4_K_M"}, serial_chat=["pro"], pull_pro=False, passes=1)
+TA = argparse.Namespace(train_root=tr3, quant={"pro": "Q4_K_M"}, serial_chat=["pro"], pull=[], passes=1)
 saved_fns = (g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat)
 g.build_tier = lambda *x: {"gguf": "/w/g.gguf", "gguf_sha256": "0" * 64}
 g.check_import = lambda *x: None
