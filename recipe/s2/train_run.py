@@ -118,11 +118,16 @@ def preflight_sets(names=None):
             if not cases:
                 bad.append(f"{name}: no cases")
                 continue
-            for case in {c["family"]: c for c in cases}.values():   # one per family: each reads its own files
-                if request is None:
-                    holdout_v3.request_v3(case, "preflight")
-                else:
-                    request(case, "preflight")
+            first = {}
+            for c in cases:   # one per family: each reads its own files
+                first.setdefault(c["family"], []).append(c)
+            for group in first.values():
+                for case in group:   # the first case that is sent: a not_sent one never builds the turn itself
+                    if request is None:
+                        holdout_v3.request_v3(case, "preflight")
+                        break
+                    if "not_sent" not in request(case, "preflight"):
+                        break
         except (Exception, SystemExit) as e:   # holdout_v3.wire_tools exits on a source tree that is not 3.3.1
             bad.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
     return list(dict.fromkeys(bad))   # local at three windows fails three times alike: once is the news
@@ -211,7 +216,8 @@ def score_model(client, model, run_dir, parallel, passes=1, sets=None, label=Non
                 for r in pool.map(lambda c: one(c, request, score), todo):
                     if r is None:
                         continue
-                    seen += 1
+                    if r["status"] != "not_sent":   # sent jobs only: the early check means the first jobs the model got
+                        seen += 1
                     if r["status"] == "skipped":
                         skips.append(r)
                         if len(skips) > skip_max(len(cases)) or (len(todo) > EARLY_ERRORS and len(skips) == seen == EARLY_ERRORS):

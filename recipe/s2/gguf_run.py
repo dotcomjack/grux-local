@@ -614,12 +614,23 @@ def run_shipped(client, a, root):
         if why_not:
             mark_shipped(d, label, "refused", why_not, probe=info)
             continue
-        train_run.score_model(client, tag, d, a.parallel, a.passes, sets=sets, label=label)
+        prev = status(d).get(label, {})
+        try:
+            train_run.score_model(client, tag, d, a.parallel, a.passes, sets=sets, label=label)
+        except train_run.SetDamaged as e:   # this tag's, not the box's: the other tags are still scored on this box
+            log(f"{tag}: DAMAGED: {e}", d)
+            mark_shipped(d, label, "damaged", str(e)[:300], probe=info, **{k: prev[k] for k in ("sets", "chat_p95")
+                                                                            if k in prev})
+            continue
         p = chat_p95([train_run.eval_path(d, label, "s1", k) for k in range(1, a.passes + 1)]) if "s1" in sets else {}
         if p:
             log(f"{tag}: chat p95 {p['p95_s']} s over {p['n']} requests at parallel {a.parallel}", d)
-        mark_shipped(d, label, "scored", ", ".join(sets) + " scored", probe=info, sets=list(sets),
-                     **({"chat_p95": dict(p, parallel=a.parallel)} if p else {}))
+        # a narrower run (--shipped-sets local) adds to what the label has, never forgets it: else the next default
+        # run would buy a box to rescore sets whose rows are all here
+        had = prev.get("sets", list(OLD_SHIPPED_SETS)) if prev.get("stage") == "scored" else prev.get("sets", [])
+        done = list(dict.fromkeys(list(had) + list(sets)))
+        keep = {"chat_p95": dict(p, parallel=a.parallel)} if p else ({"chat_p95": prev["chat_p95"]} if "chat_p95" in prev else {})
+        mark_shipped(d, label, "scored", ", ".join(done) + " scored", probe=info, sets=done, **keep)
         try:
             client._req("DELETE", "/api/delete", {"model": tag}, timeout=120)
         except Exception:

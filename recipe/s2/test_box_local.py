@@ -146,6 +146,51 @@ if os.path.exists(cmp):
     check("compare_local.py reads a box file as a Mac file", out.returncode == 0 and f"not sent {len(not_sent)}" in out.stdout,
           out.stdout[:200] + out.stderr[-200:])
 
+summ = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "summarize.py"), p], capture_output=True, text=True)
+check("summarize.py reads a local file: not_sent rows in no count, named apart",
+      summ.returncode == 0 and f"pass 0/{len(scored)} " in summ.stdout and f"not sent {len(not_sent)}" in summ.stdout,
+      summ.stdout[:200] + summ.stderr[-200:])
+
+
+class Down:
+    """A box that answers /api/tags (it is up) but fails every chat: the model is broken, not the box."""
+    def __init__(self):
+        self.posts = 0
+
+    def post(self, path, body, timeout=None):
+        self.posts += 1
+        raise RuntimeError("500 model runner crashed")
+
+    def get(self, path, timeout=None):
+        return {}
+
+
+down = Down()
+try:
+    t.score_model(down, BOX_TAG, tempfile.mkdtemp(), 1, 1, sets={"local": t.local_set("4b")})
+    damaged = ""
+except t.SetDamaged as e:
+    damaged = str(e)
+# the set's own count, not the stub's posts: the pool runs ahead of the loop that reads its results
+check("a model failing every local request stops at its first sent jobs (not_sent rows do not dilute the early check)",
+      f": {t.EARLY_ERRORS} of {t.EARLY_ERRORS} jobs errored twice" in damaged, damaged or "no SetDamaged")
+built = []
+real_req = holdout_local.request_local
+
+
+def spy_req(c, model, gb=16):
+    r_ = real_req(c, model, gb)
+    built.append((c["family"], "not_sent" not in r_))
+    return r_
+
+
+holdout_local.request_local = spy_req
+t.preflight_sets(["local"])
+holdout_local.request_local = real_req
+fams = {c["family"] for c in CASES}
+check("local's preflight builds a sent turn for every family (a not_sent case never builds one)",
+      {f for f, sent_ in built if sent_} == fams, str(sorted({f for f, sent_ in built if sent_})))
+
 # --------------------------------------------------------------------------- 4. train_run: which sets, preflight
 order = list(t.sets_for("9b"))
 check("a Grux tier scores local, before held-out v4 (a cap cuts v4 first)",
@@ -166,10 +211,30 @@ check("preflight names local when the 3.3.1 source tree is missing, once", pre.s
       pre.stdout + pre.stderr[-300:])
 
 # --------------------------------------------------------------------------- 5. no pack unless asked
+
+
+def manifest_pull(*flags):
+    """train_run's main as a fresh process with --until train and no meter: it writes manifest.json, then stops
+    before any box. Returns the manifest's pull."""
+    d = tempfile.mkdtemp()
+    data = os.path.join(d, "train.jsonl")
+    open(data, "w").write("{}\n")
+    boot = ("import runpy, sys, types\n"
+            "try:\n    import daytona\nexcept ImportError:\n"
+            "    sys.modules['daytona'] = types.SimpleNamespace(**{n: object for n in ('CreateSandboxFromImageParams', "
+            "'Daytona', 'GpuType', 'Image', 'ListSandboxesQuery', 'Resources', 'SessionExecuteRequest')})\n"
+            f"sys.argv = {[os.path.join(HERE, 'train_run.py')]!r} + sys.argv[1:]\n"
+            f"runpy.run_path({os.path.join(HERE, 'train_run.py')!r}, run_name='__main__')\n")
+    subprocess.run([sys.executable, "-I", "-c", boot, "--run", os.path.join(d, "run"), "--model", "Qwen/Qwen3.5-4B",
+                    "--data", data, "--until", "train", *flags], capture_output=True, text=True, timeout=300)
+    m = os.path.join(d, "run", "manifest.json")
+    return json.load(open(m)).get("pull") if os.path.exists(m) else "no manifest"
+
+
+check("train_run pulls no pack by default; --pull asks for it; --no-pull still parses",
+      (manifest_pull(), manifest_pull("--pull"), manifest_pull("--no-pull")) == (False, True, False),
+      str((manifest_pull(), manifest_pull("--pull"), manifest_pull("--no-pull"))))
 src = open(os.path.join(HERE, "train_run.py")).read()
-check("train_run pulls no pack by default; --pull asks, --no-pull still parses",
-      "ap.set_defaults(pull=False)" in src and '"--pull", dest="pull", action="store_true"' in src
-      and '"--no-pull", dest="pull", action="store_false"' in src)
 check("the pack pull runs only under a.pull", "if a.pull:   # only the trained model" in src)
 auto = open(os.path.join(os.path.dirname(HERE), "autopilot", "train.py")).read()
 check("the autopilot asks for the pack its Mini gate untars", '"--pull",' in auto)
@@ -204,9 +269,8 @@ check("... and full local rows clear them", g.local_gaps(GA, {"9b": {"stage": "s
 check("a killed tier needs no local rows", g.local_gaps(GA, {"2b": {"stage": "killed"}}, {}) == [])
 gsrc = open(os.path.join(HERE, "gguf_run.py")).read()
 body = gsrc[gsrc.index("def run_tier("):gsrc.index("def run_shipped(")]
-check("a tier's final \"scored\" is written after its pull (2026-11-29: a reader dropped a tier between the two)",
-      -1 < body.index("fetch_gguf(") < body.index('set_status(tier_dir, "scored"'))
 check("evaluate is given the tier (local needs its window)", "evaluate(client, model, tier_dir, mlx_tag, a, tier)" in body)
+# the order of "scored" and the pull is proven by behavior in test_gguf_run.py (a fetch that reads the status)
 
 print("SELF-TEST", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
 sys.exit(1 if FAILS else 0)
