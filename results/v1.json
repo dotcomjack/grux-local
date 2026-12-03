@@ -894,6 +894,7 @@
    "made_for": "16 GB Macs and up",
    "base_model": "Qwen/Qwen3.5-4B",
    "manifest_digest": "sha256:5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d",
+   "published": "2026-12-03",
    "loaded_gb": 4.44,
    "capabilities": [
     "completion",

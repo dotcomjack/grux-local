@@ -554,6 +554,7 @@ def first_r5_gb(R):
 FIRST_4B = "sha256:1de6472396f279b700f1b7be43dba34003189c72b19f441380e90fee761d2024"
 R54_DIGEST = "sha256:5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d"
 R54_SCORED = "sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa"
+R54_PUBLISHED = "2026-12-03"
 LICENSE = "sha256:c553d8e3621054d3c6bf0e5f385a5ef72353609a52142e78dc8e544d7e357703"
 MLX_RUNTIME = "Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it"
 MBP_RUNTIME = "Ollama 0.40.19, MLX runner, one request at a time, thinking off as Grux sends it"
@@ -671,6 +672,7 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
     v1, v2 = run(v1n), run(v2n)
     return {"name": "gruxai.com/grux/grux-local:4b", "aliases": ["latest"], "size": "4B", "made_for": "16 GB Macs and up",
             "base_model": "Qwen/Qwen3.5-4B", "manifest_digest": R54_DIGEST,
+            "published": R54_PUBLISHED,   # the day :4b and latest moved to it, the first 4B's last day there
             # The scored build's fresh load at num_ctx 16384 on the Mac mini; the MacBook Pro read the same for the
             # published bytes (asserted).
             "loaded_gb": mn["ollama_size_gb"],
@@ -734,7 +736,7 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                                  "mean on the same box less its pass-to-pass spread",
                          "held_out_v3_mean_pct": gate["sets"]["v3"]["mean"], "held_out_v3_bar_pct": gate["v3_ship_bar"],
                          "second_seed": {"seed": 101, "verdict": gate2["verdict"], "fails": gate2["fails"]}},
-            "waiver": "DotcomJack waived the gate for this build on 2026-12-03",
+            "waiver": f"DotcomJack waived the gate for this build on {R54_PUBLISHED}",
             "speed_note": "tokens a second not measured for this build"}
 
 
