@@ -1,0 +1,93 @@
+{
+ "tier": "4b",
+ "pilot": false,
+ "sets": {
+  "v1": {
+   "passes": [
+    98.3,
+    98.3,
+    98.1
+   ],
+   "mean": 98.2,
+   "errored": [
+    0,
+    0,
+    0
+   ],
+   "shipped": 98.2,
+   "floor": 97.99
+  },
+  "v2": {
+   "passes": [
+    92.7,
+    92.7,
+    92.7
+   ],
+   "mean": 92.7,
+   "errored": [
+    0,
+    0,
+    0
+   ],
+   "shipped": 85.62,
+   "floor": 85.62
+  },
+  "s1": {
+   "passes": [
+    96.3,
+    96.3,
+    96.3
+   ],
+   "mean": 96.3,
+   "errored": [
+    0,
+    0,
+    0
+   ],
+   "shipped": 97.44,
+   "floor": 97.44
+  },
+  "v3": {
+   "passes": [
+    82.6,
+    83.2,
+    83.2
+   ],
+   "mean": 83.0,
+   "errored": [
+    0,
+    0,
+    0
+   ]
+  },
+  "v4": {
+   "passes": [
+    76.8,
+    78.9,
+    78.6
+   ],
+   "mean": 78.1,
+   "errored": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "fails": [
+  "s1 96.34 under floor 97.44"
+ ],
+ "missing": [],
+ "notes": [],
+ "v3_ship_bar": 91.3,
+ "v3_meets_ship_bar": false,
+ "v4_flag": false,
+ "verdict": "FAIL",
+ "injection": {
+  "mean_passed": 40.3,
+  "of": 55,
+  "bar": null
+ },
+ "ship_bar": "v3 MISSED (83.0 vs 91.3)",
+ "line": "4b: old tests DROPPED; raised bar: v3 MISSED (83.0 vs 91.3); v3 83.0 v1 98.2 v2 92.7 s1 96.3 v4 78.1; s1 96.34 under floor 97.44"
+}

@@ -25,6 +25,17 @@ sources.py printed on the Mac mini), beside the first 2B's and 1622ac1b's rows i
 It changes only the 2b tag and its loaded_after_use entry (asserted): "replaced" keeps the first 2B's record as it
 was, so the dated blog's view is unchanged, and 1622ac1b's numbers stand inside the new tag, under
 "num_batch_change", beside this build's. It is a fixed point too.
+
+On 2026-12-03 the 4B and latest moved to the round 5 4B (seed 7), manifest 5482e054, on a waiver of the training box's
+gate. Its rows come from two machines, in r5-4b-20261203/ (checked against that folder's SOURCES.json, which its
+sources.py printed on each): held-out v1, held-out v2 and S1 on a MacBook Pro, the local turns and file naming on the
+Mac mini, each beside the first 4B on the same machine. From results/:
+
+  python3 build_v1.py --from v1.json --4b-r5 r5-4b-20261203 mini-r5-20261123 > v1.new.json && mv v1.new.json v1.json
+
+It changes only the 4b tag, moves the first 4B into "replaced" with its after-use reading (no such reading exists for
+the new build), and names the 4b's held-out sets in the top-level machine_note and runtime (asserted); the dated blog's
+view of the tags is unchanged (asserted). It is a fixed point too.
 """
 import collections
 import datetime
@@ -540,6 +551,234 @@ def first_r5_gb(R):
     return round(m["size"] / 1e9, 2)
 
 
+FIRST_4B = "sha256:1de6472396f279b700f1b7be43dba34003189c72b19f441380e90fee761d2024"
+R54_DIGEST = "sha256:5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d"
+R54_SCORED = "sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa"
+LICENSE = "sha256:c553d8e3621054d3c6bf0e5f385a5ef72353609a52142e78dc8e544d7e357703"
+MLX_RUNTIME = "Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it"
+MBP_RUNTIME = "Ollama 0.40.19, MLX runner, one request at a time, thinking off as Grux sends it"
+SCORER_COMMIT = "419a6bd"
+
+
+def r5_4b(d, replaced, v2_task_set, r5_gate):
+    """The 4B trained on round 5 (seed 7), published 2026-12-03 as gruxai.com/grux/grux-local:4b and latest, manifest
+    5482e054: the scored pack (manifest 46c8bc30) with the shipped license layer appended last, as the 2B v2 and 4B v2
+    were built. Its rows come from two machines, each beside the 4B it replaces (1de64723) on that same machine:
+    held-out v1, held-out v2 and S1 on a MacBook Pro (the published bytes, 2026-12-03), and Grux 3.3.1's local turns and
+    file naming on the Mac mini (the scored build, 2026-11-28 and 29). `replaced` is the replaced 4B's record: its
+    before-training run is this one's too (the same qwen3.5:4b on the Mac mini). `r5_gate` is round 5's training gate
+    record (the same 15,842 rows as the 2B's), from the 2B's folder. The training box's gate failed this build on S1, and
+    DotcomJack waived it."""
+    import hashlib
+    import subprocess
+    src = json.load(open(f"{d}/SOURCES.json"))
+
+    def path(rel):   # a raw file, checked against the hash recorded where it was written
+        p = f"{d}/{rel}"
+        assert hashlib.sha256(open(p, "rb").read()).hexdigest() == src[rel]["sha256"], p
+        return p
+
+    def day(rel):
+        return src[rel]["written"][:10]
+
+    def cases(rel):
+        return {r["case"]: r for r in load(path(rel))}
+
+    def moved(new, old):   # cases whose pass or fail differs; a turn not sent must be not sent in both
+        x, y = cases(new), cases(old)
+        assert set(x) == set(y) and {k for k in x if x[k]["status"] != "scored"} == \
+            {k for k in y if y[k]["status"] != "scored"}, (new, old)
+        return {"fixed": sorted(k for k in x if x[k].get("pass") and not y[k].get("pass")),
+                "broken": sorted(k for k in x if not x[k].get("pass") and y[k].get("pass"))}
+
+    def median(rel, key):   # over every task sent
+        xs = sorted(r[key] for r in load(path(rel)) if r.get("status") == "scored")
+        return round((xs[len(xs) // 2] + xs[(len(xs) - 1) // 2]) / 2, 2)
+
+    def meta(rel, model, version):
+        m = json.load(open(path(rel)))
+        assert (m["model"], m["version"], m["num_ctx"], m["think"]) == (model, version, 16384, "false"), (rel, m)
+        return m
+
+    # The three manifests, as blobs from the Mac mini's store. The published one is the scored one with one layer
+    # appended, the license, which is the same blob the replaced 4B carries; the config is the same blob in all three.
+    def manifest(digest):
+        raw = open(path(f"blobs/sha256-{digest[7:]}"), "rb").read()
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest, digest
+        return json.loads(raw)
+    mp, ms, mf = manifest(R54_DIGEST), manifest(R54_SCORED), manifest(FIRST_4B)
+
+    def blobs(m):   # each layer as the blob it names; an entry's "from" (the local name it was made from) is not
+        return [(l["mediaType"], l["digest"], l["size"]) for l in m["layers"]]
+    lic = [x for x in blobs(mf) if x[1] == LICENSE]
+    assert blobs(mp) == blobs(ms) + lic and len(lic) == 1 and mp["config"] == ms["config"] == mf["config"], "manifests"
+    assert not any(x[1] == LICENSE for x in blobs(ms))
+    shared = len({x[1] for x in blobs(mp)} & {x[1] for x in blobs(mf)})
+    params = [sorted(l.split() for l in open(path(f"mini/{n}")).read().splitlines() if l.strip())
+              for n in ("params-grux-local_4b-r5mlx.txt", "params-shipped-4b.txt")]
+    assert params[0] == params[1], params
+    shows = {m: json.load(open(path(f"laptop/show-{m}.json"))) for m in ("r5pub", "shipped")}
+    assert shows["r5pub"]["capabilities"] == shows["shipped"]["capabilities"]
+    assert all(s["details"]["runner"] == "mlx" and s["details"]["quantization_level"] == "nvfp4" for s in shows.values())
+
+    # The scorer copy the MacBook Pro used is this repository's recipe at SCORER_COMMIT, file for file.
+    scorer = json.load(open(f"{d}/laptop/scorer.json"))
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=d, capture_output=True, text=True).stdout.strip()
+    for rel, sha in scorer.items():
+        blob = subprocess.run(["git", "show", f"{SCORER_COMMIT}:{rel}"], cwd=top, capture_output=True).stdout
+        assert hashlib.sha256(blob).hexdigest() == sha, rel
+
+    # The MacBook Pro: the published bytes and the 4B they replace, one at a time, the same day, the same scorer.
+    L = "laptop/runs/grux-local_4b-{}-{}/grux-local_4b-{}{}"
+
+    mbp_gb = set()
+
+    def mbp(m, s, n):
+        mbp_gb.add(meta(L.format(m, s, m, n) + ".meta.json", f"grux-local:4b-{m}", "0.40.19")["ollama_size_gb"])
+        return L.format(m, s, m, n) + ".jsonl"
+    log = open(path("laptop/run-r5pub.log")).read()
+    assert "digests ok" in log and "grux-local:4b-r5pub 5482e054b1c8" in open(path("laptop/run-r5pub.sh")).read() \
+        and "grux-local:4b-shipped 1de6472396f2" in open(path("laptop/run-r5pub.sh")).read() and "R5PUB-LAPTOP-DONE" in log
+    v1n, v1o = mbp("r5pub", "holdout", "-holdout"), mbp("shipped", "holdout", "-holdout")
+    v2n, v2o = mbp("r5pub", "holdout2", "-holdout2"), mbp("shipped", "holdout2", "-holdout2")
+    s1n, s1o = mbp("r5pub", "s1", ""), mbp("shipped", "s1", "")
+
+    def run(rel, **kw):
+        return summary(path(rel), measured=day(rel), **kw)
+
+    # The Mac mini: the scored build on 2026-11-29 and the replaced 4B on 2026-11-28, Grux 3.3.1's local turns at
+    # num_ctx 16384, then file naming at 16384.
+    ln = "mini/runs/grux-local_4b-r5mlx-local/grux-local_4b-r5mlx-local"
+    lo = "mini/runs/base-grux-local_4b-local/grux-local_4b-local"
+    mn, mo = meta(ln + ".meta.json", "grux-local:4b-r5mlx", "0.40.8"), meta(lo + ".meta.json", "grux-local:4b", "0.40.8")
+    assert mbp_gb == {mn["ollama_size_gb"]}, (mbp_gb, mn["ollama_size_gb"])
+
+    def naming(rel, model):
+        line = json.loads(open(path(rel)).readline())
+        assert line["model"] == model, line
+        return {"measured": day(rel), "pass": line["useful"], "of": line["of"], "p50_ms": line["p50_ms"], "p95_ms": line["p95_ms"]}
+
+    # The training box's gate on this build (seed 7), its S1 mean read again from the three passes it averaged, and
+    # the gate of a second seed (101) of the same recipe.
+    gate = json.load(open(path("gate/train-r5-20261128-4b-gate.json")))
+    passes = [s1_count(path(f"gate/train-r5-20261128-4b-s1{p}.jsonl")) for p in ("", "-pass2", "-pass3")]
+    mean = sum(p["pass"] for p in passes) / len(passes)
+    s1_of = passes[0]["of"]
+    assert gate["verdict"] == "FAIL" and gate["fails"] == [f"s1 {100 * mean / s1_of:.2f} under floor {gate['sets']['s1']['floor']:.2f}"], gate
+    gate2 = json.load(open(path("gate/train-r5s101-20261202-4b-gate.json")))
+    assert gate2["verdict"] == "FAIL" and gate2["tier"] == gate["tier"] == "4b", gate2
+    assert r5_gate["rows"] == 15842 and r5_gate["dropped"] == 0, r5_gate
+    v1, v2 = run(v1n), run(v2n)
+    return {"name": "gruxai.com/grux/grux-local:4b", "aliases": ["latest"], "size": "4B", "made_for": "16 GB Macs and up",
+            "base_model": "Qwen/Qwen3.5-4B", "manifest_digest": R54_DIGEST,
+            # The scored build's fresh load at num_ctx 16384 on the Mac mini; the MacBook Pro read the same for the
+            # published bytes (asserted).
+            "loaded_gb": mn["ollama_size_gb"],
+            "capabilities": shows["r5pub"]["capabilities"],
+            # Held-out v1, held-out v2 and S1 (grux_local, previous_4b_same_machine, holdout_v2, s1) were measured on
+            # this Mac with this runtime; every other number of this tag on the Mac mini, v1.json's machine.
+            "grux_local_machine": MACBOOK_PRO,
+            "grux_local_runtime": MBP_RUNTIME,
+            "scored_as": f"held-out v1, held-out v2 and S1 on the published bytes, grux-local:4b-r5pub on the MacBook "
+                         f"Pro, manifest {R54_DIGEST}; the local turns, file naming and the loaded size on the Mac mini "
+                         f"on grux-local:4b-r5mlx, manifest {R54_SCORED}, the published manifest less its appended "
+                         "license layer (the same config and every other layer, asserted from both manifests)",
+            "scorer": f"recipe/eval_local.py at grux-local {SCORER_COMMIT} on both Macs; on the MacBook Pro a copy of "
+                      f"recipe/ at {SCORER_COMMIT}, file for file ({len(scorer)} files, laptop/scorer.json), with the Grux "
+                      "sources at v3.1.0 and v3.3.1",
+            "layers_shared_with_replaced": shared,
+            "grux_local": v1,
+            "previous_4b_same_machine": run(v1o),
+            "previous_4b_same_machine_model": f"grux-local:4b, the round 1 4B this one replaced, manifest {FIRST_4B}, "
+                                              f"scored on the same MacBook Pro on {day(v1o)}, one model at a time",
+            "holdout_v1_moved": moved(v1n, v1o),
+            "holdout_v2": {"task_set": v2_task_set, "grux_local": v2, "previous_4b_same_machine": run(v2o),
+                           "moved": moved(v2n, v2o)},
+            "s1": {"task_set": "the recipe's S1 suite (recipe/eval_local.py with no --set)",
+                   "grux_local": {**s1_count(path(s1n)), "families": fams(load(path(s1n)))},
+                   "previous_4b_same_machine": {**s1_count(path(s1o)), "families": fams(load(path(s1o)))},
+                   "moved": moved(s1n, s1o)},
+            "before_training": replaced["before_training"],
+            "before_training_model": replaced["before_training_model"],
+            "before_training_machine": replaced["before_training_machine"],
+            "mac_mini": {
+                "machine": MAC_MINI, "runtime": MLX_RUNTIME,
+                "local_turns": {"task_set": LOCAL_TASK_SET + ", at num_ctx 16,384",
+                                "grux_local": run(ln + ".jsonl", scored_only=True),
+                                "previous_4b_same_machine": run(lo + ".jsonl", scored_only=True),
+                                "moved": moved(ln + ".jsonl", lo + ".jsonl"),
+                                "first_token_median_s": {"grux_local": median(ln + ".jsonl", "first_token_s"),
+                                                         "previous_4b_same_machine": median(lo + ".jsonl", "first_token_s")},
+                                "reply_median_s": {"grux_local": median(ln + ".jsonl", "s"),
+                                                   "previous_4b_same_machine": median(lo + ".jsonl", "s")},
+                                "loaded_gb": {"grux_local": mn["ollama_size_gb"], "previous_4b_same_machine": mo["ollama_size_gb"]},
+                                "runner_footprint_peak_gb": {"grux_local": mn["peak_runner_footprint_gb"],
+                                                             "previous_4b_same_machine": mo["peak_runner_footprint_gb"]},
+                                "runner_footprint_note": "the largest phys_footprint of the Ollama runner process that "
+                                                         "eval_local's guard sampled over the run, as macOS's footprint "
+                                                         "tool reads it; Ollama's /api/ps size is loaded_gb, read at the "
+                                                         "start"},
+                "file_naming": {"task_set": "Grux 3.3.1's own file-naming prompt on held-out file naming's 92 text "
+                                            "items, at num_ctx 16,384; a name counts when it carries the item's key words",
+                                "grux_local": naming("mini/fname-ab/fn16k-grux-local_4b-r5mlx.txt", "grux-local:4b-r5mlx"),
+                                "previous_4b_same_machine": naming("mini/fname-ab/fn-grux-local_4b-16384.txt", "grux-local:4b")}},
+            "training": {"rows": r5_gate["rows"], "data": "round 5's training mix, the same 15,842 rows as the 2B's",
+                         "seed": 7, "lora_rank": 16, "epochs": 1},
+            "training_gate": {"rows": r5_gate["rows"], "checked_against": ["held-out v3", "held-out v4"],
+                              "held_out_touched": len(r5_gate["held_out_touched"]),
+                              "note": "no check of round 5's rows against held-out v1 or v2 is in this repository"},
+            "box_gate": {"verdict": gate["verdict"], "fails": gate["fails"], "said": f"{gate['verdict']}: {gate['fails'][0]}",
+                         "s1_passes": [p["pass"] for p in passes], "s1_of": s1_of, "s1_mean": mean,
+                         "s1_floor_pct": gate["sets"]["s1"]["floor"],
+                         "note": "the training box's own eval on a GPU, three passes; the floor is the replaced 4B's "
+                                 "mean on the same box less its pass-to-pass spread",
+                         "held_out_v3_mean_pct": gate["sets"]["v3"]["mean"], "held_out_v3_bar_pct": gate["v3_ship_bar"],
+                         "second_seed": {"seed": 101, "verdict": gate2["verdict"], "fails": gate2["fails"]}},
+            "waiver": "DotcomJack waived the gate for this build on 2026-12-03",
+            "speed_note": "tokens a second not measured for this build"}
+
+
+if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--4b-r5"]:
+    # Only the 4b tag, its loaded_after_use entry (moved into "replaced": no reading after use exists for this build),
+    # "replaced" (the replaced 4B appended), and the top-level runtime and machine_note (which name the 4b's held-out
+    # sets) change; every other tag and field stays (asserted). A fixed point: run on its own output it writes the same.
+    v1 = json.load(open(sys.argv[2]))
+    old = v1["tags"]["4b"]
+    if old["manifest_digest"] == R54_DIGEST:   # run on its own output
+        (replaced,) = [r for r in v1["replaced"] if r["tag"] == "4b"]
+    else:
+        assert old["manifest_digest"] == FIRST_4B, old["manifest_digest"]
+        (used,) = [u for u in v1["loaded_after_use"] if u["tag"] == "4b"]
+        replaced = {"tag": "4b", "replaced_by": R54_DIGEST, **old, "runtime": MLX_RUNTIME, "input": "text and images",
+                    "loaded_after_use": {k: v for k, v in used.items() if k != "tag"}}
+    new = r5_4b(sys.argv[4], replaced, v1["tags"]["4b-v2"]["holdout_v2"]["task_set"],
+                json.load(open(f"{sys.argv[5]}/train-mix-r5.gate.json")))
+    assert new["before_training"] == replaced["before_training"]
+    out = dict(v1)
+    out["machine_note"] = ("Every Grux Local number was measured on this machine, except for a tag with its own machine "
+                           "field (the 4b-v2, a MacBook Pro), whose every number was measured there, and a tag's "
+                           "held-out sets when it has a grux_local_machine (the 4b: held-out v1, held-out v2 and S1, on a "
+                           "MacBook Pro). Each tag's before-training numbers were measured on its "
+                           "before_training_machine, which for the 9b is a MacBook Pro.")
+    out["runtime"] = ("Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it, except for a tag "
+                      "with its own runtime field (the 2b, on the llama.cpp runner) and a tag's held-out sets when it "
+                      "has a grux_local_runtime (the 4b's, Ollama 0.40.19 on the MacBook Pro)")
+    out["loaded_after_use"] = [u for u in v1["loaded_after_use"] if u["tag"] != "4b"]
+    out["tags"] = {k: (new if k == "4b" else v) for k, v in v1["tags"].items()}
+    out["replaced"] = [r for r in v1["replaced"] if r["tag"] != "4b"] + [replaced]
+    for k, v in v1.items():
+        if k not in ("machine_note", "runtime", "loaded_after_use", "tags", "replaced"):
+            assert out[k] == v, k
+    assert {k: v for k, v in out["tags"].items() if k != "4b"} == {k: v for k, v in v1["tags"].items() if k != "4b"}
+    assert [u for u in out["loaded_after_use"] if u["tag"] != "4b"] == [u for u in v1["loaded_after_use"] if u["tag"] != "4b"]
+    assert [r for r in out["replaced"] if r["tag"] != "4b"] == [r for r in v1["replaced"] if r["tag"] != "4b"]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import check   # the dated blog is checked against this view: its tags and after-use readings must not move
+    for k in ("tags", "loaded_after_use"):
+        assert check.blog_view(out)[k] == check.blog_view(v1)[k], k
+    print(json.dumps(out, indent=1))
+    sys.exit(0)
 if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--2b-nb256"]:
     # Only the 2b tag and its loaded_after_use entry change; "replaced" (the first 2B) and every other field stay.
     v1 = json.load(open(sys.argv[2]))

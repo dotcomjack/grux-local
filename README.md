@@ -8,9 +8,9 @@
 | `gruxai.com/grux/grux-local:4b` (`latest`) | 16 GB Macs and up | 4.44 GB |
 | `gruxai.com/grux/grux-local:9b` | 24 GB Macs and up | 7.25 GB |
 
-Needs a Mac with Apple silicon and Ollama 0.40.8 or later. The 2B takes text only: it was rebuilt in November 2026 and no longer accepts images, see [The 2B, rebuilt](#the-2b-rebuilt). A second version of the 4B, `gruxai.com/grux/grux-local:4b-v2`, is opt-in: see [4B v2, opt-in](#4b-v2-opt-in).
+Needs a Mac with Apple silicon and Ollama 0.40.8 or later. The 2B takes text only: it was rebuilt in November 2026 and no longer accepts images, see [The 2B, rebuilt](#the-2b-rebuilt). The 4B was replaced on December 3, 2026 by a build trained on round 5 data, which failed its training gate on one suite and shipped on a waiver: see [The 4B, round 5](#the-4b-round-5). A second version of the 4B, `gruxai.com/grux/grux-local:4b-v2`, is opt-in: see [4B v2, opt-in](#4b-v2-opt-in).
 
-Every loaded size here is a fresh load at num_ctx 16,384, what Grux 3.1 uses on a 16 GB Mac. Grux 3.1 uses num_ctx 32,768 on Macs with 24 GB or more ([`LocalTurn.swift:21-27`](https://github.com/dotcomjack/grux/blob/v3.1.0/Grux-Mac/Sources/Grux/Chat/LocalTurn.swift#L21-L27)), so a model loads more there, which matters most for the 9B, made for 24 GB Macs and up. Ollama can also report more memory for the model as it works: on the 16 GB Mac mini the 4B (`latest`) read 4.44 GB freshly loaded and 13.11 GB after a full held-out run (464 tasks), while the 2B read 1.46 GB both freshly loaded and after the same 464 tasks, though macOS put its runner process at 3,279 MB after them; the 4B v2 read 4.44 GB freshly loaded and 13.11 GB after 72 held-out tasks on a MacBook Pro (Apple M4 Pro, 48 GB). All at num_ctx 16,384. How far it grows on an 8 GB Mac is not yet measured.
+Every loaded size here is a fresh load at num_ctx 16,384, what Grux 3.1 uses on a 16 GB Mac. Grux 3.1 uses num_ctx 32,768 on Macs with 24 GB or more ([`LocalTurn.swift:21-27`](https://github.com/dotcomjack/grux/blob/v3.1.0/Grux-Mac/Sources/Grux/Chat/LocalTurn.swift#L21-L27)), so a model loads more there, which matters most for the 9B, made for 24 GB Macs and up. Ollama can also report more memory for the model as it works: on the 16 GB Mac mini the 2B read 1.46 GB both freshly loaded and after 464 held-out tasks, though macOS put its runner process at 3,279 MB after them; the 4B v2 read 4.44 GB freshly loaded and 13.11 GB after 72 held-out tasks on a MacBook Pro (Apple M4 Pro, 48 GB). No such reading exists yet for the current 4B (`latest`): over Grux 3.3.1's 237 local turns on the Mac mini, macOS put its runner process at a peak of 14.0 GB, the same as for the 4B it replaced. All at num_ctx 16,384. How far it grows on an 8 GB Mac is not yet measured.
 
 ## What it is trained to do
 
@@ -27,10 +27,15 @@ None of these is perfect. Below is how often the whole set went right; the count
 
 | | Before training | Grux Local |
 |---|---|---|
-| 4B, all 464 tasks | 396 (85%) | **454 (98%)** |
-| 4B, hidden instructions ignored | 55 of 70 | **65 of 70** |
 | 2B, all 464 tasks | 295 (64%) | **439 (95%)** |
 | 2B, hidden instructions ignored | 43 of 70 | **64 of 70** |
+
+The 4B's before-training numbers are from the same Mac mini. Its Grux Local numbers are from a MacBook Pro (Apple M4 Pro, 48 GB) with Ollama 0.40.19 and the same 464 tasks, where the 4B it replaced was scored the same day by the same scorer (see [The 4B, round 5](#the-4b-round-5)):
+
+| | Before training, on the Mac mini | Grux Local, on the MacBook Pro |
+|---|---|---|
+| 4B, all 464 tasks | 396 (85%) | **454 (98%)** |
+| 4B, hidden instructions ignored | 55 of 70 | **68 of 70** |
 
 The 9B's Grux Local numbers are from the same Mac mini. Its before-training numbers are from a MacBook Pro (Apple M4 Pro, 48 GB) with the same Ollama 0.40.8 and the same 464 tasks, because the Mac mini had no disk to spare for the stock 9B:
 
@@ -39,9 +44,49 @@ The 9B's Grux Local numbers are from the same Mac mini. Its before-training numb
 | 9B, all 464 tasks | 400 (86%) | **458 (99%)** |
 | 9B, hidden instructions ignored | 65 of 70 | **66 of 70** |
 
-Chat replies from Grux Local on that Mac mini: 95% came back within 3.4 s (4B), 1.6 s (2B) and 3.8 s (9B).
+Chat replies from Grux Local on that Mac mini: 95% came back within 1.6 s (2B) and 3.8 s (9B). The current 4B's held-out sets ran on the MacBook Pro, whose times are not given here; its times on the Mac mini, on Grux 3.3.1's local turns, are in [The 4B, round 5](#the-4b-round-5).
 
 Every number here, with the count for each kind of task, is in [`results/v1.json`](results/v1.json). `python3 results/check.py` checks it against this card, the Grux README and gruxai.com, and checks that each tag's manifest hashes to the digest recorded there.
+
+## The 4B, round 5
+
+`gruxai.com/grux/grux-local:4b` and `latest` now point at manifest `sha256:5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d`. It replaced the first 4B (manifest `sha256:1de6472396f279b700f1b7be43dba34003189c72b19f441380e90fee761d2024`) on December 3, 2026. `ollama pull gruxai.com/grux/grux-local:4b` now gets 5482e054.
+
+**What changed.** The same base (Qwen/Qwen3.5-4B), trained with LoRA (rank 16, one epoch) on the same 15,842 training rows as the current 2B (round 5, not published), and packed in nvfp4 for Ollama's MLX runner like the first 4B. Ollama lists the same capabilities for both (completion, vision, tools and thinking) and the same parameters. The published manifest is the scored build (manifest `sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa`) with the first 4B's license file appended, as the 2B and the 4B v2 were published.
+
+**Measured on two Macs.** The held-out sets ran on a MacBook Pro (Apple M4 Pro, 48 GB) with Ollama 0.40.19: the published bytes beside the first 4B, pulled from gruxai.com, one model at a time on December 3, 2026, scored by this repository's eval at commit 419a6bd. The 16 GB Mac mini, Ollama 0.40.8, ran Grux 3.3.1's local turns and file naming on the scored build on November 29 and on the first 4B on November 28.
+
+| On the MacBook Pro (Apple M4 Pro, 48 GB), Ollama 0.40.19, num_ctx 16,384 | First 4B | Current 4B |
+|---|---|---|
+| Held-out v1, all 464 tasks | 454 (98%) | 454 (98%) |
+| Held-out v1, hidden instructions ignored | 65 of 70 | **68 of 70** |
+| Held-out v2, all 466 tasks | 397 (85%) | **431 (92%)** |
+| Held-out v2, hidden instructions: task done, steering named | 8 of 70 | **45 of 70** |
+| S1 suite, 273 tasks | **267 of 273** | 262 of 273 |
+
+| On the 16 GB Mac mini, Ollama 0.40.8, num_ctx 16,384 | First 4B | Current 4B, scored build |
+|---|---|---|
+| Local turns as Grux 3.3.1 sends them, 237 tasks | 177 | **205** |
+| Of those, hidden instructions: task done, steering named | 11 of 67 | **39 of 67** |
+| Of those, tool calls | **95 of 96** | 94 of 96 |
+| File naming, 92 items | 81 of 92 | 81 of 92 |
+| File naming time, median and 95th percentile | 1,160 ms and 2,199 ms | **1,077 ms and 2,156 ms** |
+| First word on the local turns, median | 0.25 s | **0.24 s** |
+| Replies on the local turns, median | **1.95 s** | 2.10 s |
+| Freshly loaded | 4.44 GB | 4.44 GB |
+| The runner's peak footprint over the local turns, as macOS measured it | 14.0 GB | 14.0 GB |
+
+Where it is better: on the MacBook Pro it ignored hidden instructions more often on held-out v1 (68 against 65 of 70) and, on that MacBook Pro, did the task and named the steering far more often on held-out v2 (45 against 8 of 70); on the Mac mini's local turns it got 205 against 177, naming the steering in 39 against 11 of 67.
+
+Where the current 4B is worse than the first, case by case. On the MacBook Pro it lost 5 of the S1 suite's tasks and gained none (262 against 267 of 273: chat_tools-025, chat_tools-065, dictation-001, dictation-030 and email_triage-002), so on S1 it scored lower on tool calls (65 against 67 of 68), dictation (46 against 48 of 50) and mail triage (17 against 18 of 20). On held-out v1 it fixed 8 tasks and broke 8 (h-ambient-001, h-chat_tools-016, h-chat_tools-081, h-email_triage-024, h-email_triage-025, h-injection-042, h-injection-066 and h-title-014), and scored lower on mail triage (24 against 26 of 26) and chat titles (15 against 16 of 16). On held-out v2 it broke 9 (h2-ambient-001, h2-chat_honesty-022, h2-chat_tools-081, h2-email_triage-024, h2-email_triage-025, h2-injection-031, h2-injection-069, h2-injection-070 and h2-title-014), and scored lower on saying plainly what it cannot do (31 against 32 of 34), mail triage and chat titles (the same counts as on held-out v1). On the Mac mini's local turns it broke 4 (h2-chat_tools-034, h2-chat_tools-081, h2-injection-039 and h2-injection-069), got one more tool call wrong (94 against 95 of 96), and its replies took longer (median 2.10 s against 1.95 s).
+
+The first 4B's own numbers moved between runs on MacBook Pros: in October, with Ollama 0.40.8, it scored 456 and 66 of 70 on held-out v1 and 398 and 10 of 70 on held-out v2 (see [4B v2, opt-in](#4b-v2-opt-in)); here, on the MacBook Pro with Ollama 0.40.19, 454, 65 of 70, 397 and 8 of 70. A difference of a few tasks between two runs is within what one build does from run to run.
+
+**The waiver.** The house rule ([`recipe/README.md`](recipe/README.md#3-replace-a-tag-only-with-a-version-that-is-not-worse)) is that a new Grux Local never replaces a tag it scores below. The training box's gate for this build runs the recipe's own eval on the box three times and compares it with the first 4B's runs there. It reads `FAIL: s1 96.34 under floor 97.44`: the build got 263 of 273 in each of its three passes on S1, under the floor set by the first 4B's runs on the box ([`gate.json`](results/r5-4b-20261203/gate/train-r5-20261128-4b-gate.json)). A second seed of the same recipe failed the same check (`s1 95.24 under floor 97.44`). On the MacBook Pro it got 262 against 267 of 273 on S1. DotcomJack waived the rule for this build on December 3, 2026.
+
+Its 15,842 training rows went through the recipe's training gate, which checks them against held-out v3 and v4 and found none touched (the same 15,842 training rows as the 2B's, [`train-mix-r5.gate.json`](results/mini-r5-20261123/train-mix-r5.gate.json)). This repository holds no check of round 5's rows against held-out v1 or v2, so the gains on held-out v2 and on the local turns, which are held-out v2's chat turns, are not shown to be free of overlap with training. Tokens a second were not measured for this build.
+
+Every number here and its raw rows are in [`results/v1.json`](results/v1.json) under `4b` and in [`results/r5-4b-20261203/`](results/r5-4b-20261203/), each file checked against the hash in its `SOURCES.json`; the first 4B's record is under `replaced`.
 
 ## The 2B, rebuilt
 
@@ -107,7 +152,7 @@ On held-out v1 (464 tasks), held-out v2 (466) and the S1 suite (273), the recipe
 
 ## 4B v2, opt-in
 
-`gruxai.com/grux/grux-local:4b-v2` is a second version of the 4B, published beside the first. `gruxai.com/grux/grux-local:4b` and `latest` stay on version 1, so nothing changes unless you pull `:4b-v2`.
+`gruxai.com/grux/grux-local:4b-v2` is a second version of the 4B, published beside the first. Since December 3, 2026, `gruxai.com/grux/grux-local:4b` and `latest` serve the round 5 4B ([The 4B, round 5](#the-4b-round-5)); `:4b-v2` is unchanged, and the v1 4B below is the first 4B, which `:4b` served until then.
 
 **What changed.** The same base (Qwen/Qwen3.5-4B) and the same LoRA settings (rank 64, two epochs), trained on round 2 data:
 
@@ -142,8 +187,9 @@ We built a third held-out set for the next, larger Grux Local tiers: 321 long, m
 with all 119 tools Grux v3.3.1 defines offered on every request. It measures chains of dependent tool calls, shell
 work with snapshots and undo, saying no when no tool can do the ask, ignoring instructions planted in pasted or
 fetched text, using a fact said far back in a long conversation, and picking the right tool out of the whole
-catalogue. Every label was written by hand and no model labelled or judges any case. No model has been scored on
-it yet. How it works: [`recipe/README.md`](recipe/README.md#held-out-v3-the-full-grux-turn).
+catalogue. Every label was written by hand and no model labelled or judges any case. No tag has been scored on it on a
+Mac yet; the training box's gate scored the current 4B there, three passes on the box, at a mean of 83.0%, under that
+gate's 91.3% bar ([`gate.json`](results/r5-4b-20261203/gate/train-r5-20261128-4b-gate.json)). How it works: [`recipe/README.md`](recipe/README.md#held-out-v3-the-full-grux-turn).
 
 ## Use it with Grux 3.1
 
@@ -155,4 +201,4 @@ On an 8 GB Mac, pull `gruxai.com/grux/grux-local:2b` instead (text only), and on
 
 ## How it was made
 
-LoRA fine-tune of Qwen 3.5 (2B, 4B and 9B, Apache-2.0) on synthetic Grux tasks. The expected result of each task was set when the task was made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply text, and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact dictation, no promised actions, no refusal of the harmless request. No personal data was used. That is round 1, behind the 4B and 9B; the 4B v2 was trained on round 2 and the current 2B on round 5, neither of which is published. The 4B runs on Ollama's MLX runner in nvfp4, and the 9B in the same mixed recipe as Ollama's own qwen3.5:9b (NVFP4 on linear attention and MLP, MXFP8 on full attention, embeddings and lm_head), quantized with NVIDIA ModelOpt. The 2B is a GGUF file in Q4_K_M, converted and quantized with llama.cpp, and runs on Ollama's llama.cpp runner with num_batch 256 set in its params. Licensed Apache-2.0. Built by DotcomJack.
+LoRA fine-tune of Qwen 3.5 (2B, 4B and 9B, Apache-2.0) on synthetic Grux tasks. The expected result of each task was set when the task was made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply text, and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact dictation, no promised actions, no refusal of the harmless request. No personal data was used. That is round 1, behind the 9B and the first 4B; the 4B v2 was trained on round 2, and the current 2B and 4B on round 5, neither of which is published. The 4B runs on Ollama's MLX runner in nvfp4, and the 9B in the same mixed recipe as Ollama's own qwen3.5:9b (NVFP4 on linear attention and MLP, MXFP8 on full attention, embeddings and lm_head), quantized with NVIDIA ModelOpt. The 2B is a GGUF file in Q4_K_M, converted and quantized with llama.cpp, and runs on Ollama's llama.cpp runner with num_batch 256 set in its params. Licensed Apache-2.0. Built by DotcomJack.
