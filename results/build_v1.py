@@ -622,8 +622,10 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
     assert shows["r5pub"]["capabilities"] == shows["shipped"]["capabilities"]
     assert all(s["details"]["runner"] == "mlx" and s["details"]["quantization_level"] == "nvfp4" for s in shows.values())
 
-    # The scorer copy the MacBook Pro used is this repository's recipe at SCORER_COMMIT, file for file.
+    # The scorer copies both Macs used (the MacBook Pro's run-r5pub.sh copy; the Mac mini's ~/grux-eval/src-main, read
+    # there on 2026-12-03) are this repository's recipe at SCORER_COMMIT, file for file.
     scorer = json.load(open(f"{d}/laptop/scorer.json"))
+    assert json.load(open(f"{d}/mini/scorer.json")) == scorer, "the two Macs' scorer copies differ"
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=d, capture_output=True, text=True).stdout.strip()
     for rel, sha in scorer.items():
         blob = subprocess.run(["git", "show", f"{SCORER_COMMIT}:{rel}"], cwd=top, capture_output=True).stdout
@@ -668,7 +670,15 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
     assert gate["verdict"] == "FAIL" and gate["fails"] == [f"s1 {100 * mean / s1_of:.2f} under floor {gate['sets']['s1']['floor']:.2f}"], gate
     gate2 = json.load(open(path("gate/train-r5s101-20261202-4b-gate.json")))
     assert gate2["verdict"] == "FAIL" and gate2["tier"] == gate["tier"] == "4b", gate2
-    assert r5_gate["rows"] == 15842 and r5_gate["dropped"] == 0, r5_gate
+    # The training recipe, read from each run's manifest: the round 5 mix the 2B's gate checked, every row of it, and
+    # the second seed the same recipe in every field but its seed and run folder.
+    man = json.load(open(path("gate/train-r5-20261128-4b-manifest.json")))
+    man2 = json.load(open(path("gate/train-r5s101-20261202-4b-manifest.json")))
+    assert os.path.basename(man["data"]) == r5_gate["source"] and man["train_rows"] == r5_gate["rows"], (man, r5_gate)
+    assert r5_gate["dropped"] == 0 and man["model"] == "Qwen/Qwen3.5-4B", r5_gate
+    recipe = ("model", "data", "train_rows", "epochs", "rank", "accum", "lr", "max_len", "micro", "micro_tokens",
+              "local_window", "holdout_sha", "think", "base_tag")
+    assert {k: man[k] for k in recipe} == {k: man2[k] for k in recipe} and man2["seed"] != man["seed"], (man, man2)
     v1, v2 = run(v1n), run(v2n)
     return {"name": "gruxai.com/grux/grux-local:4b", "aliases": ["latest"], "size": "4B", "made_for": "16 GB Macs and up",
             "base_model": "Qwen/Qwen3.5-4B", "manifest_digest": R54_DIGEST,
@@ -685,9 +695,9 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                          f"Pro, manifest {R54_DIGEST}; the local turns, file naming and the loaded size on the Mac mini "
                          f"on grux-local:4b-r5mlx, manifest {R54_SCORED}, the published manifest less its appended "
                          "license layer (the same config and every other layer, asserted from both manifests)",
-            "scorer": f"recipe/eval_local.py at grux-local {SCORER_COMMIT} on both Macs; on the MacBook Pro a copy of "
-                      f"recipe/ at {SCORER_COMMIT}, file for file ({len(scorer)} files, laptop/scorer.json), with the Grux "
-                      "sources at v3.1.0 and v3.3.1",
+            "scorer": f"recipe/ at grux-local {SCORER_COMMIT}, file for file ({len(scorer)} files), on both Macs: "
+                      "laptop/scorer.json, and mini/scorer.json as read on the Mac mini on 2026-12-03; the MacBook Pro "
+                      "ran it with the Grux sources at v3.1.0 and v3.3.1",
             "layers_shared_with_replaced": shared,
             "grux_local": v1,
             "previous_4b_same_machine": run(v1o),
@@ -724,8 +734,10 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                                             "items, at num_ctx 16,384; a name counts when it carries the item's key words",
                                 "grux_local": naming("mini/fname-ab/fn16k-grux-local_4b-r5mlx.txt", "grux-local:4b-r5mlx"),
                                 "previous_4b_same_machine": naming("mini/fname-ab/fn-grux-local_4b-16384.txt", "grux-local:4b")}},
-            "training": {"rows": r5_gate["rows"], "data": "round 5's training mix, the same 15,842 rows as the 2B's",
-                         "seed": 7, "lora_rank": 16, "epochs": 1},
+            "training": {"rows": man["train_rows"], "data": f"round 5's training mix ({r5_gate['source']}), the rows the "
+                                                            "2B's training gate checked",
+                         "seed": man["seed"], "lora_rank": man["rank"], "epochs": man["epochs"],
+                         "second_seed": man2["seed"]},
             "training_gate": {"rows": r5_gate["rows"], "checked_against": ["held-out v3", "held-out v4"],
                               "held_out_touched": len(r5_gate["held_out_touched"]),
                               "note": "no check of round 5's rows against held-out v1 or v2 is in this repository"},
@@ -735,7 +747,7 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                          "note": "the training box's own eval on a GPU, three passes; the floor is the replaced 4B's "
                                  "mean on the same box less its pass-to-pass spread",
                          "held_out_v3_mean_pct": gate["sets"]["v3"]["mean"], "held_out_v3_bar_pct": gate["v3_ship_bar"],
-                         "second_seed": {"seed": 101, "verdict": gate2["verdict"], "fails": gate2["fails"]}},
+                         "second_seed": {"seed": man2["seed"], "verdict": gate2["verdict"], "fails": gate2["fails"]}},
             "waiver": f"DotcomJack waived the gate for this build on {R54_PUBLISHED}",
             "speed_note": "tokens a second not measured for this build"}
 

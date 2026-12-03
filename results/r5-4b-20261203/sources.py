@@ -14,7 +14,8 @@ laptop: held-out v1, held-out v2 and S1 of the published bytes (grux-local:4b-r5
 replaces (grux-local:4b-shipped, 1de64723), the script and log that ran them, what Ollama's /api/show listed for each
 (show-*.json), laptop/scorer.json (the sha256 of each
 file of the scorer copy those runs used), and the training box's gate for the round 5 4B (seed 7, the build shipped)
-with the three S1 passes it averaged, and the gate of a second seed (101).
+with the three S1 passes it averaged, and the gate of a second seed (101), with each run's manifest (its training
+recipe). mini/scorer.json is `python3 sources.py scorer ~/grux-eval/src-main` run on the Mac mini (2026-12-03).
 """
 import datetime, hashlib, json, os, sys
 H = os.path.expanduser("~")
@@ -53,12 +54,15 @@ def laptop():
     for p in ("", "-pass2", "-pass3"):
         f[f"gate/train-r5-20261128-4b-s1{p}.jsonl"] = f"{R}/train-r5-20261128/4b/eval-grux-qwen35-4b-s1{p}.jsonl"
     f["gate/train-r5s101-20261202-4b-gate.json"] = f"{R}/train-r5s101-20261202/4b/gate.json"
+    for run in ("train-r5-20261128", "train-r5s101-20261202"):   # each run's training recipe
+        f[f"gate/{run}-4b-manifest.json"] = f"{R}/{run}/4b/manifest.json"
     return f
 
 
-def scorer():
-    """The scorer copy the MacBook Pro runs used (run-r5pub.sh: src-main), file by file."""
-    root = f"{H}/Code/AI/grux-local/results/laptop-eval-20261203/src-main"
+def scorer(root=None):
+    """A scorer copy, file by file: the MacBook Pro's (run-r5pub.sh: src-main), or with a root the Mac mini's
+    (~/grux-eval/src-main, which its run scripts use), read there as mini/scorer.json."""
+    root = root or f"{H}/Code/AI/grux-local/results/laptop-eval-20261203/src-main"
     out = {}
     for d, _, names in sorted(os.walk(root)):
         if "__pycache__" in d:
@@ -85,6 +89,6 @@ if __name__ == "__main__":
         assert not set(a) & set(b), set(a) & set(b)
         print(json.dumps(dict(sorted({**a, **b}.items())), indent=1))
     elif mode == "scorer":
-        print(json.dumps(scorer(), indent=1))
+        print(json.dumps(scorer(os.path.expanduser(sys.argv[2]) if sys.argv[2:] else None), indent=1))
     else:
         print(json.dumps(record(mini() if mode == "mini" else laptop()), indent=1))

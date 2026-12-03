@@ -905,7 +905,7 @@
    "grux_local_machine": "MacBook Pro, Apple M4 Pro, 48 GB",
    "grux_local_runtime": "Ollama 0.40.19, MLX runner, one request at a time, thinking off as Grux sends it",
    "scored_as": "held-out v1, held-out v2 and S1 on the published bytes, grux-local:4b-r5pub on the MacBook Pro, manifest sha256:5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d; the local turns, file naming and the loaded size on the Mac mini on grux-local:4b-r5mlx, manifest sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa, the published manifest less its appended license layer (the same config and every other layer, asserted from both manifests)",
-   "scorer": "recipe/eval_local.py at grux-local 419a6bd on both Macs; on the MacBook Pro a copy of recipe/ at 419a6bd, file for file (74 files, laptop/scorer.json), with the Grux sources at v3.1.0 and v3.3.1",
+   "scorer": "recipe/ at grux-local 419a6bd, file for file (74 files), on both Macs: laptop/scorer.json, and mini/scorer.json as read on the Mac mini on 2026-12-03; the MacBook Pro ran it with the Grux sources at v3.1.0 and v3.3.1",
    "layers_shared_with_replaced": 483,
    "grux_local": {
     "measured": "2026-12-03",
@@ -1535,10 +1535,11 @@
    },
    "training": {
     "rows": 15842,
-    "data": "round 5's training mix, the same 15,842 rows as the 2B's",
+    "data": "round 5's training mix (train-mix-r5.jsonl), the rows the 2B's training gate checked",
     "seed": 7,
     "lora_rank": 16,
-    "epochs": 1
+    "epochs": 1.0,
+    "second_seed": 101
    },
    "training_gate": {
     "rows": 15842,

@@ -722,6 +722,9 @@ def held_rows(tag, d, top):
         ("held", f"{T}: the second seed's gate", re.escape(g["second_seed"]["fails"][0])),
         ("held", f"{T}: S1 on the {machine_name(d['grux_local_machine'])}", rf"\b{sa['pass']} against {sb['pass']} of {sa['of']}\b"),
         ("held", f"{T}: the waiver", r"\bDotcomJack waived the rule for this build on December 3, 2026\b"),
+        ("held", f"{T}: its training recipe",
+         rf"\bLoRA \(rank {d['training']['lora_rank']}, {WORDS[int(d['training']['epochs'])]} epochs?\)"
+         if float(d["training"]["epochs"]).is_integer() else r"(?!)"),
         ("held", f"{T}: the same training rows",
          rf"\bsame {d['training']['rows']:,} training rows\b" if d["training_gate"]["held_out_touched"] == 0 else r"(?!)"),
     ]

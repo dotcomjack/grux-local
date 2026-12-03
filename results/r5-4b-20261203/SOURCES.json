@@ -19,6 +19,11 @@
   "bytes": 1200,
   "written": "2026-11-29T02:16:42"
  },
+ "gate/train-r5-20261128-4b-manifest.json": {
+  "sha256": "bc3949228dd0e2881cd5555eb44a64a7f309963a5af2fe47efd0ad49a4751374",
+  "bytes": 886,
+  "written": "2026-12-01T14:14:59"
+ },
  "gate/train-r5-20261128-4b-s1-pass2.jsonl": {
   "sha256": "eb43a76b9a5d9be65daa44c1e147634d6237e550998fa449646c54a2c3d516fc",
   "bytes": 49043,
@@ -38,6 +43,11 @@
   "sha256": "13a57092f07b1a93a092b45880e85dc4d2fdde10c671535032b0152c1b8ee195",
   "bytes": 1200,
   "written": "2026-12-03T12:10:23"
+ },
+ "gate/train-r5s101-20261202-4b-manifest.json": {
+  "sha256": "e91aa377b900d213668316cf525e2525289d363d514e91cd76ee3b51608ebc86",
+  "bytes": 859,
+  "written": "2026-12-02T17:08:39"
  },
  "laptop/run-r5pub.log": {
   "sha256": "a7ad69560614e75f7b8ea7a023a9c17001a65572cb17b3b688f677d38ae071e0",
