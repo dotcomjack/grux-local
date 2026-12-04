@@ -1,0 +1,14 @@
+{
+ "model": "grux-local:4b-r5pub",
+ "num_ctx": 16384,
+ "think": "false",
+ "load_s": 2.9,
+ "ollama_size_gb": 4.44,
+ "runner_footprint_gb": 4.53,
+ "version": "0.40.19",
+ "guard_runner_pids": [
+  31712
+ ],
+ "peak_runner_footprint_gb": 9.51,
+ "wall_s": 367.8
+}

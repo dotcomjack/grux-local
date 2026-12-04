@@ -1,0 +1,9 @@
+Sat Nov 28 14:12:53 EST 2026 start
+Sat Nov 28 14:32:15 EST 2026 grux-local:4b local 16384 rc=0
+Sat Nov 28 14:34:15 EST 2026 grux-local:4b fn 16384 rc=0
+Sat Nov 28 14:47:03 EST 2026 grux-local:9b local 32768 rc=0
+Sat Nov 28 14:49:58 EST 2026 grux-local:9b fn 32768 rc=0
+Sat Nov 28 15:03:02 EST 2026 grux-local:4b holdout rc=0
+Sat Nov 28 16:25:57 EST 2026 grux-local:4b holdout2 rc=0
+Sat Nov 28 16:28:59 EST 2026 grux-local:4b s1 rc=0
+Sat Nov 28 16:29:06 EST 2026 BASE49 9B holdout/holdout2/s1 SKIPPED: 9B tier is 24 GB+, scored on the 48 GB laptop (laptop-eval-20261128)

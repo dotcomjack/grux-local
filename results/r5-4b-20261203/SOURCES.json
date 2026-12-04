@@ -1,0 +1,212 @@
+{
+ "blobs/sha256-1de6472396f279b700f1b7be43dba34003189c72b19f441380e90fee761d2024": {
+  "sha256": "1de6472396f279b700f1b7be43dba34003189c72b19f441380e90fee761d2024",
+  "bytes": 173164,
+  "written": "2026-10-23T10:49:00"
+ },
+ "blobs/sha256-46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa": {
+  "sha256": "46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa",
+  "bytes": 150385,
+  "written": "2026-11-28T23:12:28"
+ },
+ "blobs/sha256-5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d": {
+  "sha256": "5482e054b1c867ed778cd24d9fe006b37a9ac243157851a302903fcdbff23c8d",
+  "bytes": 150534,
+  "written": "2026-12-03T14:16:19"
+ },
+ "gate/train-r5-20261128-4b-gate.json": {
+  "sha256": "93d256f64f6029dfcd585c19a01eb3fc3d92110ffb6548baefc47323138691bb",
+  "bytes": 1200,
+  "written": "2026-11-29T02:16:42"
+ },
+ "gate/train-r5-20261128-4b-manifest.json": {
+  "sha256": "bc3949228dd0e2881cd5555eb44a64a7f309963a5af2fe47efd0ad49a4751374",
+  "bytes": 886,
+  "written": "2026-12-01T14:14:59"
+ },
+ "gate/train-r5-20261128-4b-s1-pass2.jsonl": {
+  "sha256": "eb43a76b9a5d9be65daa44c1e147634d6237e550998fa449646c54a2c3d516fc",
+  "bytes": 49043,
+  "written": "2026-11-28T23:53:43"
+ },
+ "gate/train-r5-20261128-4b-s1-pass3.jsonl": {
+  "sha256": "8bee0e18222e210603847c59fae0139312d9a976fc6796f30778d1d7f81665f8",
+  "bytes": 49098,
+  "written": "2026-11-28T23:54:46"
+ },
+ "gate/train-r5-20261128-4b-s1.jsonl": {
+  "sha256": "2a92a6c39744f471cd0ef28fd4be39280f51875c8a944d3f2dfb39f03bc5e331",
+  "bytes": 48962,
+  "written": "2026-11-28T23:52:38"
+ },
+ "gate/train-r5s101-20261202-4b-gate.json": {
+  "sha256": "13a57092f07b1a93a092b45880e85dc4d2fdde10c671535032b0152c1b8ee195",
+  "bytes": 1200,
+  "written": "2026-12-03T12:10:23"
+ },
+ "gate/train-r5s101-20261202-4b-manifest.json": {
+  "sha256": "e91aa377b900d213668316cf525e2525289d363d514e91cd76ee3b51608ebc86",
+  "bytes": 859,
+  "written": "2026-12-02T17:08:39"
+ },
+ "laptop/run-r5pub.log": {
+  "sha256": "a7ad69560614e75f7b8ea7a023a9c17001a65572cb17b3b688f677d38ae071e0",
+  "bytes": 681,
+  "written": "2026-12-03T18:05:34"
+ },
+ "laptop/run-r5pub.sh": {
+  "sha256": "103f87f5b1ba0fe517c1a0b189846015556d1d550ac307c05a25f462338532be",
+  "bytes": 2086,
+  "written": "2026-12-03T16:20:59"
+ },
+ "laptop/runs/grux-local_4b-r5pub-holdout/grux-local_4b-r5pub-holdout.jsonl": {
+  "sha256": "8fae29adc928b23968ef0b78aeb1026e94597b5d4a7be760ba4d881e7829dad9",
+  "bytes": 105113,
+  "written": "2026-12-03T16:34:14"
+ },
+ "laptop/runs/grux-local_4b-r5pub-holdout/grux-local_4b-r5pub-holdout.meta.json": {
+  "sha256": "0ad1faa1b9aace864b909e6f0e005fef20273fab34ac1ac5da7ada861707df3d",
+  "bytes": 256,
+  "written": "2026-12-03T16:34:14"
+ },
+ "laptop/runs/grux-local_4b-r5pub-holdout2/grux-local_4b-r5pub-holdout2.jsonl": {
+  "sha256": "065222675e4ef869e9f1a4a319c084f6534c6bb07b4de152bd91b92f310e0f90",
+  "bytes": 219420,
+  "written": "2026-12-03T17:22:16"
+ },
+ "laptop/runs/grux-local_4b-r5pub-holdout2/grux-local_4b-r5pub-holdout2.meta.json": {
+  "sha256": "15b8ec431b3e1266c5137d22b06a9c132067bf047176113a534db9d9a04b694a",
+  "bytes": 257,
+  "written": "2026-12-03T17:22:16"
+ },
+ "laptop/runs/grux-local_4b-r5pub-s1/grux-local_4b-r5pub.jsonl": {
+  "sha256": "3ffb4770e21d3925c8f23d7cfa65b4445af4b7868f63718a552ead93e653962c",
+  "bytes": 55764,
+  "written": "2026-12-03T16:24:39"
+ },
+ "laptop/runs/grux-local_4b-r5pub-s1/grux-local_4b-r5pub.meta.json": {
+  "sha256": "7f6239a35aba8ee222cb028e8560a878f1038c67802f7bbae1eed8a9e4ddefdb",
+  "bytes": 256,
+  "written": "2026-12-03T16:24:39"
+ },
+ "laptop/runs/grux-local_4b-shipped-holdout/grux-local_4b-shipped-holdout.jsonl": {
+  "sha256": "3c3831223ae8a05d035ac60272bc74437663dc5d21866491f5caf6bf3a18d8e3",
+  "bytes": 104770,
+  "written": "2026-12-03T16:40:09"
+ },
+ "laptop/runs/grux-local_4b-shipped-holdout/grux-local_4b-shipped-holdout.meta.json": {
+  "sha256": "a833ba900f6cc38f6046c858cf3806060440342760fd49a6542bdbf126b79459",
+  "bytes": 257,
+  "written": "2026-12-03T16:40:09"
+ },
+ "laptop/runs/grux-local_4b-shipped-holdout2/grux-local_4b-shipped-holdout2.jsonl": {
+  "sha256": "ca38b3884b44cd6e1523bab0f0f7f4c291c0f5dd90bc5483e270844149dd2bd9",
+  "bytes": 217620,
+  "written": "2026-12-03T18:05:31"
+ },
+ "laptop/runs/grux-local_4b-shipped-holdout2/grux-local_4b-shipped-holdout2.meta.json": {
+  "sha256": "7ee209ffe1b8886d2e9caff00764bff3e6b5e6a16771a505bb0f23f01be09d6d",
+  "bytes": 259,
+  "written": "2026-12-03T18:05:31"
+ },
+ "laptop/runs/grux-local_4b-shipped-s1/grux-local_4b-shipped.jsonl": {
+  "sha256": "3b346627cca95c2e2fc48ebe2726cd0d2e474cbee6fd950e771a7d1442a2dc84",
+  "bytes": 55347,
+  "written": "2026-12-03T16:28:03"
+ },
+ "laptop/runs/grux-local_4b-shipped-s1/grux-local_4b-shipped.meta.json": {
+  "sha256": "1f65b1d97d81a44ea8b15f5df7420da579da3650a211be2c7bb45e6ff9d7090a",
+  "bytes": 258,
+  "written": "2026-12-03T16:28:03"
+ },
+ "laptop/show-r5pub.json": {
+  "sha256": "ee96d274d21fad217fe91b22224699121833de694ece784b7f8dbc6e748e1dc0",
+  "bytes": 459,
+  "written": "2026-12-03T18:21:39"
+ },
+ "laptop/show-shipped.json": {
+  "sha256": "0706093d61e63c959e10adc32a0021b410082395f8826b837ec2eae4edad70e7",
+  "bytes": 461,
+  "written": "2026-12-03T18:21:39"
+ },
+ "mini/fname-ab/ab.py": {
+  "sha256": "27e00149f18ed71e5c3cda96a2b5c5ed16dcc22dc9704a0eb72f64776bf6b297",
+  "bytes": 2647,
+  "written": "2026-11-23T20:38:17"
+ },
+ "mini/fname-ab/fn-grux-local_4b-16384.txt": {
+  "sha256": "9c8266c3f7d2f08c2200e8c3bdafba26844acdd05a4b44f6d31d059a8cb6629f",
+  "bytes": 1330,
+  "written": "2026-11-28T14:34:15"
+ },
+ "mini/fname-ab/fn16k-grux-local_4b-r5mlx.txt": {
+  "sha256": "587a9bd6ec6b06d74c0679c41ff1126395abe3e887e7a25d16560a3b8ecc6fce",
+  "bytes": 1343,
+  "written": "2026-11-29T12:28:35"
+ },
+ "mini/fname-ab/gold.jsonl": {
+  "sha256": "921018ca83418f01a77fb3351b72e128e267cf190199b74f3eb713cf05b2bc11",
+  "bytes": 21538,
+  "written": "2026-11-23T19:58:13"
+ },
+ "mini/fname-ab/score.py": {
+  "sha256": "c7c26650f1874a681903dec7e9e9f48cf8f4a8248c60ed8c1370120bbc745609",
+  "bytes": 10695,
+  "written": "2026-11-23T19:58:13"
+ },
+ "mini/fname-ab/system.txt": {
+  "sha256": "758d47478f321aef341f907e694e99285f88be83a4cc051071baa624e7432253",
+  "bytes": 1158,
+  "written": "2026-11-23T19:58:13"
+ },
+ "mini/params-grux-local_4b-r5mlx.txt": {
+  "sha256": "377832e2be39f7aeab9023098cf209591079c6247c6e87b1f8d2d6efa17877c2",
+  "bytes": 171,
+  "written": "2026-11-29T12:07:12"
+ },
+ "mini/params-shipped-4b.txt": {
+  "sha256": "b59cd2b8c700280df6a46985264660faf05534ea4eb6aced6f8f868a31ea6817",
+  "bytes": 171,
+  "written": "2026-11-29T12:07:12"
+ },
+ "mini/runs/base-grux-local_4b-local/grux-local_4b-local.jsonl": {
+  "sha256": "d3b2b999bb583ae8e0953c2ac0da7b501da6849d5b922786116da445127edf6e",
+  "bytes": 140784,
+  "written": "2026-11-28T14:32:15"
+ },
+ "mini/runs/base-grux-local_4b-local/grux-local_4b-local.meta.json": {
+  "sha256": "f591c24cc7bd6a8290a272120837c5ec9d4d1ba8a2c612900e0007baddbf93f0",
+  "bytes": 250,
+  "written": "2026-11-28T14:32:15"
+ },
+ "mini/runs/grux-local_4b-r5mlx-local/grux-local_4b-r5mlx-local.jsonl": {
+  "sha256": "dd0d241ba3d780283e23d2470a489394ae11fc15160d5d4bf24a6df131873096",
+  "bytes": 141657,
+  "written": "2026-11-29T12:26:37"
+ },
+ "mini/runs/grux-local_4b-r5mlx-local/grux-local_4b-r5mlx-local.meta.json": {
+  "sha256": "9a93f48b502f11876347511c10e5885b7fb28f62e0893f6501619e8437776ef4",
+  "bytes": 256,
+  "written": "2026-11-29T12:26:37"
+ },
+ "mini/scripts/r5mlx4b.log": {
+  "sha256": "cf90aba35abe28dd1c123b4de9ee0bb653a8dc900650f10bf0469efd0e199a26",
+  "bytes": 288,
+  "written": "2026-11-29T12:28:35"
+ },
+ "mini/scripts/r5mlx4b.sh": {
+  "sha256": "269baa447c10be400e3076755b215ed82d0770ff964344fbc1c9b739fcec3df9",
+  "bytes": 1563,
+  "written": "2026-11-29T12:02:16"
+ },
+ "mini/scripts/run-base49.log": {
+  "sha256": "6e2e995ff0ea5139aca93aaa9899ef3cca3460431b9448976922d1b60d3a46ea",
+  "bytes": 570,
+  "written": "2026-11-28T16:29:06"
+ },
+ "mini/scripts/run-base49.sh": {
+  "sha256": "d50b05f83789eac6d60ebd4605eb94aaae86e04903eba93790fb5b993f7d13b8",
+  "bytes": 1393,
+  "written": "2026-11-28T14:12:52"
+ }
+}

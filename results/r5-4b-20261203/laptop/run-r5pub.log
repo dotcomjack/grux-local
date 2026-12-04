@@ -1,0 +1,9 @@
+Thu Dec  3 16:21:14 EST 2026 start ollama version is 0.40.19
+Thu Dec  3 16:21:14 EST 2026 digests ok; memory: System-wide memory free percentage: 54%
+Thu Dec  3 16:24:42 EST 2026 grux-local_4b-r5pub-s1 rc=0 rows=273  mem: 57%
+Thu Dec  3 16:28:06 EST 2026 grux-local_4b-shipped-s1 rc=0 rows=273  mem: 58%
+Thu Dec  3 16:34:17 EST 2026 grux-local_4b-r5pub-holdout rc=0 rows=464  mem: 59%
+Thu Dec  3 16:40:12 EST 2026 grux-local_4b-shipped-holdout rc=0 rows=464  mem: 57%
+Thu Dec  3 17:22:19 EST 2026 grux-local_4b-r5pub-holdout2 rc=0 rows=466  mem: 62%
+Thu Dec  3 18:05:34 EST 2026 grux-local_4b-shipped-holdout2 rc=0 rows=466  mem: 61%
+Thu Dec  3 18:05:34 EST 2026 R5PUB-LAPTOP-DONE

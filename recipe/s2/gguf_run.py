@@ -56,8 +56,9 @@ TIERS = {"2b": ("Qwen/Qwen3.5-2B", "qwen3.5:2b"), "4b": ("Qwen/Qwen3.5-4B", "qwe
 # side by side at the peak.
 HOST_NEEDS = {"2b": (16, 60), "4b": (24, 80), "9b": (40, 120), "pro": (80, 250)}
 # The 2B tag points at the r5 pilot's GGUF at num_batch 256 since 2026-11-27 (README, results/v1.json); 601cd23c66ef was
-# the first 2B, and preflight refused every shipped run against it from then on.
-SHIPPED = {"2b": "86255f201bd6", "4b": "1de6472396f2", "9b": "357e4bd45ff0"}
+# the first 2B, and preflight refused every shipped run against it from then on. The 4B tag points at the round 5 4B
+# (seed 7) since 2026-12-03; 1de6472396f2 was the first 4B.
+SHIPPED = {"2b": "86255f201bd6", "4b": "5482e054b1c8", "9b": "357e4bd45ff0"}
 SHIPPED_TAG = "gruxai.com/grux/grux-local:{}"
 SHIPPED_SETS = ("holdout", "holdout_v2", "s1", "local")   # their v3 is scored on its own (eval_run --set holdout_v3)
 COMPARED_SETS = ("holdout_v3", "holdout", "holdout_v2", "s1")   # the sets a GGUF tier is compared with its MLX build on

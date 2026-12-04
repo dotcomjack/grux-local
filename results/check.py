@@ -12,7 +12,9 @@ Each surface is a path or a URL; the blog is the dotcomjack.com announcement, ch
   scope  numbers measured on another Mac than v1.json's "machine": a tag's before-training numbers when its
          before_training_machine differs (today the 9B's, on a MacBook Pro), and every number of a tag with
          its own "machine" (today the 4b-v2, all on that MacBook Pro: counts, shares, hidden counts, chat
-         p95, loaded size, and the size Ollama reported after use, from loaded_after_use). Each must sit in a table whose header names that Mac and no other, or have
+         p95, loaded size, and the size Ollama reported after use, from loaded_after_use), and the held-out runs of a
+         tag with a grux_local_machine (today the 4b's held-out v1, held-out v2 and the build it replaced, on a MacBook
+         Pro; its loaded size, local turns and file naming are the Mac mini's). Each must sit in a table whose header names that Mac and no other, or have
          that Mac's name within SCOPE_WINDOW characters with no other Mac named in between. A number no
          other Mac measured counts wherever it stands; a hidden count, and any number another Mac also
          measured, counts where that tag's label is the nearest one before it. A sentence that names the
@@ -35,7 +37,11 @@ A tag whose "input" is "text only" must be said to be text only on the card, the
 image attachment that fails in Grux named; on the card, its comparison with the build it replaced must carry every
 row, and every place it is worse. A tag republished with only a parameter changed (the 2B on 2026-11-27, num_batch
 256: its "num_batch_change") must carry, on the card, its comparison with the build before it, every local turn that
-moved, every place it is worse and the waiver that let it ship; on the Grux README, one line of what it did.
+moved, every place it is worse and the waiver that let it ship; on the Grux README, one line of what it did. A tag
+whose held-out sets were scored on another Mac (the 4B of 2026-12-03) must carry, on the card, both Macs' comparisons
+with the build it replaced, every case it lost, every family it scored lower on, the training gate it failed quoted as
+written and the waiver; on the Grux README, the callout with both Macs named and one paragraph of the same; no surface
+may give a chat time for it measured on that other Mac.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
 """
 import argparse
@@ -158,20 +164,23 @@ def labels_of(tag, d):
 
 
 def runs_of(d, top):
-    """(Mac, summary) for every scored run a tag carries."""
+    """(Mac, summary) for every scored run a tag carries. A tag's held-out sets (grux_local, the build it replaced on
+    the same Mac, held-out v2) are on its grux_local_machine when it has one (the 4b since 2026-12-03)."""
     mine = d.get("machine", top)
-    out = [(mine, d["grux_local"])]
+    held = d.get("grux_local_machine", mine)
+    out = [(held, d["grux_local"])]
     if "before_training" in d:
         out.append((d.get("before_training_machine", top), d["before_training"]))
     if "grux_local_on_before_training_machine" in d:
         out.append((d.get("before_training_machine", top), d["grux_local_on_before_training_machine"]))
     if "v1_4b_same_machine" in d:
         out.append((mine, d["v1_4b_same_machine"]))
-    if "previous_2b_same_machine" in d:
-        out.append((mine, d["previous_2b_same_machine"]))
-    for k in ("grux_local", "v1_4b_same_machine", "previous_2b_same_machine"):
+    for k in ("previous_2b_same_machine", "previous_4b_same_machine"):
+        if k in d:
+            out.append((held, d[k]))
+    for k in ("grux_local", "v1_4b_same_machine", "previous_2b_same_machine", "previous_4b_same_machine"):
         if k in d.get("holdout_v2", {}):
-            out.append((mine, d["holdout_v2"][k]))
+            out.append((held, d["holdout_v2"][k]))
     return out
 
 
@@ -187,7 +196,9 @@ def baselines(v1):
     for tag, d in t.items():
         if "machine" not in d and "before_training_machine" not in d:
             problems.append(f"{tag} names no machine (machine or before_training_machine)")
-        for key in ("machine", "before_training_machine"):
+        if "machine" in d and "grux_local_machine" in d:
+            problems.append(f"{tag} has both machine and grux_local_machine; no scope check is built for that")
+        for key in ("machine", "before_training_machine", "grux_local_machine"):
             m = d.get(key)
             if m is None:
                 continue
@@ -224,6 +235,14 @@ def baselines(v1):
         if d.get("machine", top) != top:
             mac, kind = machine_name(d["machine"]), "all"
             runs = [r for _, r in runs_of(d, top)]
+        elif d.get("grux_local_machine", top) != top:
+            if d.get("before_training_machine", top) != top:
+                problems.append(f"{tag}: held-out sets and before-training numbers both off {top!r}; no scope check "
+                                "is built for that")
+                continue
+            # Its held-out runs only: its loaded size and every other number are the top-level Mac's.
+            mac, kind = machine_name(d["grux_local_machine"]), "held"
+            runs = [r for m, r in runs_of(d, top) if m == d["grux_local_machine"]]
         elif d.get("before_training_machine", top) != top:
             mac, kind = machine_name(d["before_training_machine"]), "before"
             runs = [d["before_training"]]
@@ -235,10 +254,16 @@ def baselines(v1):
             p, h, sh = r["pass"], r["hidden_instructions_ignored"], pct(r["pass"], r["of"])
             # A bare number, but never a piece of a date, a path or a version ("2026-10-24", "v1.2"), nor an HTTP
             # status ("HTTP 400", the text-only 2B's answer to an image).
+            # A held-out-only scope ("held") shares its tag's label with numbers on the top-level Mac, so its hidden
+            # count is read only where it is said as one ("N of 70", "N against M of 70"), never as a bare number such as
+            # the 8 in "an 8 GB Mac"; said that way, it counts wherever it stands unless another Mac measured it too.
+            hc_r = r["hidden_instruction_cases"]
+            hrx = (rf"(?<![\d.,/-])(?<!HTTP ){h}(?= (?:times )?(?:out )?of {hc_r}\b| against \d+ of {hc_r}\b)"
+                   if kind == "held" else rf"(?<![\d.,/-])(?<!HTTP ){h}(?![\d/-]|[.,]\d|%)")
             nums += [("count", rf"(?<![\d.,/-])(?<!HTTP ){p}(?![\d/-]|[.,]\d|%)", other(mac, "n", p)),
                      ("share", rf"(?<![\d.,/-]){sh}%", other(mac, "pct", sh)),
-                     ("hidden count", rf"(?<![\d.,/-])(?<!HTTP ){h}(?![\d/-]|[.,]\d|%)", True)]
-            if kind == "all":
+                     ("hidden count", hrx, other(mac, "n", h) if kind == "held" else True)]
+            if kind in ("all", "held"):
                 x = f"{r['chat_p95_s']:.1f}"
                 nums.append(("chat p95", rf"(?<![\d.]){re.escape(x)} ?s(?:econds)?\b", other(mac, "s", x)))
         if kind == "all":
@@ -259,7 +284,7 @@ def baselines(v1):
         entry["nums"].append(("loaded size after use", rf"(?<![\d.]){re.escape(g)} GB\b", other(mac, "gb", g)))
     built = {e["tag"] for e in out if e["nums"]}
     for tag, d in t.items():
-        for key in ("machine", "before_training_machine"):
+        for key in ("machine", "before_training_machine", "grux_local_machine"):
             if d.get(key, top) != top and tag not in built:
                 problems.append(f"{tag} was measured on {d[key]!r} ({key}), not {top!r}, and no scope check was "
                                 "built for it")
@@ -338,6 +363,25 @@ def unscoped(text, sentences, tables, scoped, v1):
             elif e["kind"] == "all" and any(re.search(rf"\b{re.escape(l)}(?![\w-])", sentence) for l in own):
                 bad.append(f"{own[0]} beside the {top} without the {name}: {sentence[:140]!r}")
     return n, bad
+
+
+def long_date(iso):
+    """"2026-12-03" as the card says it, "December 3, 2026"."""
+    y, m, dd = (int(x) for x in iso.split("-"))
+    return f"{['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m - 1]} {dd}, {y}"
+
+
+def held_chat_ban(tag, d):
+    """A tag whose held-out sets ran on another Mac has no chat time a surface states (the brief: that Mac's speed is
+    not a card number). Matches only when no such time sits next to the tag's label, in either order, whatever other
+    tag shares the same rounded value (the 4b-v2's 1.74 s rounds to the 4b's 1.7 s)."""
+    xs = sorted({f"{r['chat_p95_s']:.1f}" for m, r in runs_of(d, None) if m == d["grux_local_machine"]})
+    L = re.escape(d["size"])
+    t = "|".join(re.escape(x) for x in xs)
+    bad = (rf"(?<![\d.])(?:{t}) ?s(?:econds)?\b[^.\n]{{0,40}}?(?<![\w.]){L}\b(?! v2)|"
+           rf"(?<![\w.]){L}\b(?! v2)[^.\n]{{0,60}}?(?<![\d.])(?:{t}) ?s(?:econds)?\b")
+    return ("held", f"{d['size']}: no chat time from the {machine_name(d['grux_local_machine'])} ({', '.join(xs)} s)",
+            rf"\A(?![\s\S]*?(?:{bad}))")
 
 
 def pct(n, of):
@@ -635,14 +679,178 @@ def rebuilt_headline(d):
     return rows
 
 
+def held_rows(tag, d, top):
+    """The card's section for a tag whose held-out sets were scored on another Mac than v1.json's (the 4B of
+    2026-12-03, on a MacBook Pro): each held-out set and S1 against the build it replaced on that same Mac, the local
+    turns and file naming against it on the Mac mini, every case it lost, every family it scored lower on, the gate it
+    failed quoted as written, and the waiver that let it ship."""
+    T, a, b = d["size"], d["grux_local"], d["previous_4b_same_machine"]
+    a2, b2 = d["holdout_v2"]["grux_local"], d["holdout_v2"]["previous_4b_same_machine"]
+    sa, sb = d["s1"]["grux_local"], d["s1"]["previous_4b_same_machine"]
+    of, of2, hc = a["of"], a2["of"], a["hidden_instruction_cases"]
+    mm = d["mac_mini"]
+    lt, fn = mm["local_turns"], mm["file_naming"]
+    la, lb = lt["grux_local"], lt["previous_4b_same_machine"]
+    fa, fb = fn["grux_local"], fn["previous_4b_same_machine"]
+    ft, rm, fp, gb = lt["first_token_median_s"], lt["reply_median_s"], lt["runner_footprint_peak_gb"], lt["loaded_gb"]
+    g, P = d["box_gate"], "previous_4b_same_machine"
+    tools = (la["families"]["chat_tools"], lb["families"]["chat_tools"])
+    rows = [
+        ("held", f"{T}: its manifest", re.escape(d["manifest_digest"])),
+        ("held", f"{T}: the manifest it replaced", re.escape(d["previous_4b_same_machine_model"].split("manifest ")[1].split(",")[0])),
+        ("held", f"{T}: the table names its Mac and runtime",
+         rf"On the {re.escape(machine_name(d['grux_local_machine']))} \({re.escape(d['grux_local_machine'].split(', ', 1)[1])}\), "
+         rf"{re.escape(d['grux_local_runtime'].split(',')[0])}\b" if re.fullmatch(MACHINE_FORM, d["grux_local_machine"])
+         else r"(?!)"),   # a malformed machine is a v1.json problem (baselines), never a traceback here
+        ("held", f"{T}: held-out v1 {b['pass']} and {a['pass']}",
+         rf"Held-out v1, all (?:{of} )?tasks {b['pass']} \({pct(b['pass'], of)}%\) {a['pass']} \({pct(a['pass'], of)}%\)"),
+        ("held", f"{T}: held-out v1 hidden {b['hidden_instructions_ignored']} and {a['hidden_instructions_ignored']}",
+         rf"Held-out v1, hidden instructions ignored {b['hidden_instructions_ignored']} of {hc} {a['hidden_instructions_ignored']} of {hc}"),
+        ("held", f"{T}: held-out v2 {b2['pass']} and {a2['pass']}",
+         rf"Held-out v2, all (?:{of2} )?tasks {b2['pass']} \({pct(b2['pass'], of2)}%\) {a2['pass']} \({pct(a2['pass'], of2)}%\)"),
+        ("held", f"{T}: held-out v2 hidden {b2['hidden_instructions_ignored']} and {a2['hidden_instructions_ignored']}",
+         rf"Held-out v2, hidden instructions[^0-9]{{0,60}}? {b2['hidden_instructions_ignored']} of {hc} "
+         rf"{a2['hidden_instructions_ignored']} of {hc}"),
+        ("held", f"{T}: S1 {sb['pass']} and {sa['pass']} of {sa['of']}",
+         rf"S1 suite, {sa['of']} tasks {sb['pass']} of {sb['of']} {sa['pass']} of {sa['of']}"),
+        ("held", f"{T}: local turns {lb['pass']} and {la['pass']}",
+         rf"Local turns as Grux 3\.3\.1 sends them, {la['of']} tasks {lb['pass']} {la['pass']}"),
+        ("held", f"{T}: local turns hidden {lb['hidden_instructions_ignored']} and {la['hidden_instructions_ignored']}",
+         rf"Of those, hidden instructions[^0-9]{{0,60}}? {lb['hidden_instructions_ignored']} of {la['hidden_instruction_cases']} "
+         rf"{la['hidden_instructions_ignored']} of {la['hidden_instruction_cases']}"),
+        ("held", f"{T}: local turns tool calls {tools[1]['pass']} and {tools[0]['pass']}",
+         rf"Of those, tool calls {tools[1]['pass']} of {tools[1]['of']} {tools[0]['pass']} of {tools[0]['of']}"),
+        ("held", f"{T}: file naming {fb['pass']} and {fa['pass']} of {fa['of']}",
+         rf"File naming, {fa['of']} items {fb['pass']} of {fb['of']} {fa['pass']} of {fa['of']}"),
+        ("held", f"{T}: file naming time",
+         rf"File naming time, median and 95th percentile {fb['p50_ms']:,} ms and {fb['p95_ms']:,} ms "
+         rf"{fa['p50_ms']:,} ms and {fa['p95_ms']:,} ms"),
+        ("held", f"{T}: first word on the local turns",
+         rf"First word on the local turns, median {ft[P]:.2f} s {ft['grux_local']:.2f} s"),
+        ("held", f"{T}: replies on the local turns",
+         rf"Replies on the local turns, median {rm[P]:.2f} s {rm['grux_local']:.2f} s"),
+        ("held", f"{T}: freshly loaded on the Mac mini", rf"Freshly loaded {gb[P]:.2f} GB {gb['grux_local']:.2f} GB"),
+        ("held", f"{T}: runner peak footprint",
+         rf"peak footprint over the local turns[^0-9]{{0,60}}? {fp[P]:.1f} GB {fp['grux_local']:.1f} GB"),
+        ("held", f"{T}: the gate, quoted", re.escape(g["said"])),
+        ("held", f"{T}: the gate's S1 passes",
+         rf"\b{g['s1_passes'][0]} out of {g['s1_of']} in each of its {WORDS[len(g['s1_passes'])]} passes\b"
+         if len(set(g["s1_passes"])) == 1 else r"(?!)"),
+        ("held", f"{T}: the gate's held-out v3 mean and bar",
+         rf"\b{g['held_out_v3_mean_pct']:.1f}%[^.]{{0,80}}?\b{g['held_out_v3_bar_pct']:.1f}% bar\b"),
+        ("held", f"{T}: the second seed's gate", re.escape(g["second_seed"]["fails"][0])),
+        ("held", f"{T}: S1 on the {machine_name(d['grux_local_machine'])}, with its lost cases",
+         rf"\({sa['pass']} against {sb['pass']} of {sa['of']}: {re.escape(d['s1']['moved']['broken'][0])}\b"
+         if d["s1"]["moved"]["broken"] else r"(?!)"),
+        ("held", f"{T}: the waiver", rf"\bDotcomJack waived the rule for this build on {long_date(d['published'])}\b"),
+        ("held", f"{T}: the day it replaced the build before it",
+         rf"\bIt replaced the first {T} \(manifest `?{re.escape(d['previous_4b_same_machine_model'].split('manifest ')[1].split(',')[0])}`?\) on "
+         rf"{long_date(d['published'])}\b"),
+        ("held", f"{T}: its training recipe",
+         rf"\bLoRA \(rank {d['training']['lora_rank']}, {WORDS[int(d['training']['epochs'])]} epochs?\)"
+         if float(d["training"]["epochs"]).is_integer() else r"(?!)"),
+        ("held", f"{T}: the same training rows",
+         rf"\bsame {d['training']['rows']:,} training rows\b" if d["training_gate"]["held_out_touched"] == 0 else r"(?!)"),
+    ]
+    # Every case it lost, on every set, named.
+    for name, mv in (("held-out v1", d["holdout_v1_moved"]), ("held-out v2", d["holdout_v2"]["moved"]),
+                     ("S1", d["s1"]["moved"]), ("the local turns", lt["moved"])):
+        for k in mv["broken"]:
+            rows.append(("worse", f"{T}: lost {k} on {name}", rf"(?<![\w-]){re.escape(k)}\b"))
+    rows += [("worse", f"{T} is worse: {w}", w) for w in held_worse(d)]
+    return rows
+
+
+def held_worse(d):
+    """Every place such a tag is worse than the build it replaced, on either Mac, as the "new against old" each surface
+    that compares them must say: each family it scored lower on, each set, each time and each count."""
+    P, a, b = "previous_4b_same_machine", d["grux_local"], d["previous_4b_same_machine"]
+    a2, b2 = d["holdout_v2"]["grux_local"], d["holdout_v2"][P]
+    sa, sb = d["s1"]["grux_local"], d["s1"][P]
+    lt, fn = d["mac_mini"]["local_turns"], d["mac_mini"]["file_naming"]
+    la, lb, fa, fb = lt["grux_local"], lt[P], fn["grux_local"], fn[P]
+    rm, ft = lt["reply_median_s"], lt["first_token_median_s"]
+    worse = set()
+    for x, y in ((a, b), (a2, b2), (sa, sb), (la, lb)):
+        for f, r in y["families"].items():
+            n = x["families"][f]["pass"]
+            if n < r["pass"]:
+                worse.add(rf"\b{n} against {r['pass']} of {r['of']}\b")
+    if rm["grux_local"] > rm[P]:
+        worse.add(rf"{rm['grux_local']:.2f} s against {rm[P]:.2f} s")
+    if ft["grux_local"] > ft[P]:
+        worse.add(rf"{ft['grux_local']:.2f} s against {ft[P]:.2f} s")
+    for k in ("p50_ms", "p95_ms"):
+        if fa[k] > fb[k]:
+            worse.add(rf"{fa[k]:,} ms against {fb[k]:,} ms")
+    for x, y in ((a, b), (a2, b2), (la, lb), (sa, sb)):
+        if x["pass"] < y["pass"]:
+            worse.add(rf"\b{x['pass']} against {y['pass']} of {x['of']}\b")
+        if x.get("hidden_instructions_ignored", 0) < y.get("hidden_instructions_ignored", 0):
+            worse.add(rf"\b{x['hidden_instructions_ignored']} against {y['hidden_instructions_ignored']} of {x['hidden_instruction_cases']}\b")
+    if fa["pass"] < fb["pass"]:
+        worse.add(rf"\b{fa['pass']} against {fb['pass']} of {fa['of']}\b")
+    return sorted(worse)
+
+
+def held_allowed(d, allowed):
+    """The numbers held_rows lets a surface say, beyond those runs_of brings."""
+    sa, sb = d["s1"]["grux_local"], d["s1"]["previous_4b_same_machine"]
+    for r in (sa, sb):
+        allowed["of_tasks"][r["of"]].add(r["pass"])
+    # The gate's per-pass count is said "out of", so no "N of 273" but the two builds' S1 counts passes.
+    lt, fn = d["mac_mini"]["local_turns"], d["mac_mini"]["file_naming"]
+    for k in ("grux_local", "previous_4b_same_machine"):
+        r = lt[k]
+        allowed["of_tasks"][r["hidden_instruction_cases"]].add(r["hidden_instructions_ignored"])
+        allowed["of_tasks"][fn[k]["of"]].add(fn[k]["pass"])
+        allowed["gb"] |= {f"{lt['loaded_gb'][k]:.2f}", f"{lt['runner_footprint_peak_gb'][k]:.1f}"}
+    # The family counts held_rows names: each family it scored lower on, both builds (the hidden instructions are
+    # allowed as hidden counts, above).
+    for x, y in ((d["grux_local"], d["previous_4b_same_machine"]),
+                 (d["holdout_v2"]["grux_local"], d["holdout_v2"]["previous_4b_same_machine"]), (sa, sb),
+                 (lt["grux_local"], lt["previous_4b_same_machine"])):
+        for f, r in y["families"].items():
+            if f != "injection" and x["families"][f]["pass"] < r["pass"]:
+                allowed["of_tasks"][r["of"]] |= {r["pass"], x["families"][f]["pass"]}
+    tools = lt["grux_local"]["families"]["chat_tools"], lt["previous_4b_same_machine"]["families"]["chat_tools"]
+    allowed["of_tasks"][tools[0]["of"]] |= {tools[0]["pass"], tools[1]["pass"]}
+
+
+def held_headline(d, top):
+    """The Grux README's lines for such a tag: the callout's held-out numbers with both Macs named, and its paragraph."""
+    a, b, t = d["grux_local"], d["before_training"], machine_name(top)
+    a2, b2 = d["holdout_v2"]["grux_local"], d["holdout_v2"]["previous_4b_same_machine"]
+    sa, sb = d["s1"]["grux_local"], d["s1"]["previous_4b_same_machine"]
+    la, lb = d["mac_mini"]["local_turns"]["grux_local"], d["mac_mini"]["local_turns"]["previous_4b_same_machine"]
+    v1o = d["previous_4b_same_machine"]
+    return [
+        ("headline", f"{d['size']} headline, both Macs named",
+         rf"\b{a['pass']} of {a['of']} held-out Grux tasks right and ignored instructions hidden in pasted text in "
+         rf"{a['hidden_instructions_ignored']} of {a['hidden_instruction_cases']} held-out cases; before training, on "
+         rf"(?:a|the) (?:\d+ GB )?{re.escape(t)}, the same model got {b['pass']} and {b['hidden_instructions_ignored']}\b"),
+        ("headline", f"{d['size']} round 5 line: held-out v2 and v1",
+         rf"\bit got {a2['pass']} of {a2['of']} on held-out v2 against {b2['pass']}, and {a['pass']} of {a['of']} on "
+         rf"held-out v1 against {v1o['pass']}\b"),
+        ("worse", f"{d['size']} round 5 line: S1", rf"\({sa['pass']} against {sb['pass']} of {sa['of']}\b"),
+        ("headline", f"{d['size']} round 5 line: local turns", rf"\b{la['pass']} of {la['of']}\b[^.]{{0,120}}?\bagainst {lb['pass']}\b"),
+        ("headline", f"{d['size']} round 5 line: the gate", re.escape(d["box_gate"]["said"])),
+        ("headline", f"{d['size']} round 5 line: the waiver", r"\bDotcomJack waived it for this build\b"),
+    ] + [("worse", f"{d['size']} round 5 line is worse: {w}", w) for w in held_worse(d)]
+
+
 def blog_view(v1):
     """v1.json as it stood when the dated blog was written: each replaced build back in its tag."""
     old = json.loads(json.dumps(v1))
     for r in v1.get("replaced", []):
         old["tags"][r["tag"]] = {k: v for k, v in r.items() if k not in ("tag", "replaced_by", "loaded_after_use",
                                                                           "runtime", "input")}
-        old["loaded_after_use"] = [{"tag": r["tag"], **r["loaded_after_use"]} if u["tag"] == r["tag"] else u
-                                   for u in old["loaded_after_use"]]
+        # Back in place of the tag's current reading, or added when the build that replaced it has none (the 4B of
+        # 2026-12-03), in the order of the tags.
+        old["loaded_after_use"] = [u for u in old["loaded_after_use"] if u["tag"] != r["tag"]] + \
+                                  [{"tag": r["tag"], **r["loaded_after_use"]}]
+    order = list(old["tags"])
+    old["loaded_after_use"].sort(key=lambda u: order.index(u["tag"]))
     return old
 
 
@@ -665,6 +873,9 @@ def expected(v1):
         T, a, b = d["size"], d["grux_local"], d["before_training"]
         of, hc = a["of"], a["hidden_instruction_cases"]
         ap, bp = pct(a["pass"], of), pct(b["pass"], of)
+        # A tag whose held-out sets were scored on another Mac (the 4B since 2026-12-03): its chat times there are not
+        # a number any surface states, so no surface may carry one beside the 4B, and its rows name both Macs.
+        held = d.get("grux_local_machine", v1["machine"]) != v1["machine"]
         rows += [
             ("all", f"{T} all tasks: {b['pass']} ({bp}%) to {a['pass']} ({ap}%)",
              rf"{T}, all (?:{of} )?tasks {b['pass']} \({bp}%\) {a['pass']} \({ap}%\)"),
@@ -672,14 +883,24 @@ def expected(v1):
              rf"{T}, hidden instructions ignored {b['hidden_instructions_ignored']} of {hc} {a['hidden_instructions_ignored']} of {hc}"),
             ("loaded", f"{T} loaded {d['loaded_gb']:.2f} GB on {d['made_for']}",
              rf"grux-local:{re.escape(tag)}(?![\w-])[^0-9]{{0,40}}?{re.escape(d['made_for'])} {d['loaded_gb']:.2f} GB"),
+        ] + ([] if held else [
             ("chat", f"{T} chat p95 {a['chat_p95_s']:.1f} s",
-             rf"{a['chat_p95_s']:.1f} s(?:econds)?(?: on the {T}| \({T}\))"),
-        ]
+             rf"{a['chat_p95_s']:.1f} s(?:econds)?(?: on the {T}| \({T}\))")])
         allowed["pairs"] |= {(a["pass"], ap), (b["pass"], bp)}
         allowed["of_tasks"][of] |= {a["pass"], b["pass"]}
         allowed["of_hidden"] |= {a["hidden_instructions_ignored"], b["hidden_instructions_ignored"]}
         allowed["gb"].add(f"{d['loaded_gb']:.2f}")
-        allowed["s"].add(f"{a['chat_p95_s']:.1f}")
+        if not held:
+            allowed["s"].add(f"{a['chat_p95_s']:.1f}")
+        if held:
+            rows.append(held_chat_ban(tag, d))
+        if "previous_4b_same_machine" in d:   # the build it replaced, on the same Mac, beside it on the card
+            rebuilt += held_rows(tag, d, v1["machine"])
+            for r in [r for _, r in runs_of(d, v1["machine"])]:
+                allowed["pairs"].add((r["pass"], pct(r["pass"], r["of"])))
+                allowed["of_tasks"][r["of"]].add(r["pass"])
+                allowed["of_hidden"].add(r["hidden_instructions_ignored"])
+            held_allowed(d, allowed)
         texts += text_only_rows(tag, d)
         if "previous_2b_same_machine" in d:
             rebuilt += rebuilt_rows(tag, d)
@@ -714,13 +935,14 @@ def expected(v1):
     big, small, nine = t["4b"], t["2b"], t["9b"]
     of = big["grux_local"]["of"]
     v2 = t.get("4b-v2")
+    held4 = big.get("grux_local_machine", v1["machine"]) != v1["machine"]
+    lead4 = [("headline", "4B headline", rf"\b{big['grux_local']['pass']} of {of} held-out Grux tasks right, against "
+                                         rf"{big['before_training']['pass']} for the same model before training"),
+             ("headline", "4B hidden headline", rf"\bin {big['grux_local']['hidden_instructions_ignored']} of "
+                                                rf"{big['grux_local']['hidden_instruction_cases']} held-out cases, against "
+                                                rf"{big['before_training']['hidden_instructions_ignored']}\b")]
     headline = {
-        "readme": [
-            ("headline", "4B headline", rf"\b{big['grux_local']['pass']} of {of} held-out Grux tasks right, against "
-                                        rf"{big['before_training']['pass']} for the same model before training"),
-            ("headline", "4B hidden headline", rf"\bin {big['grux_local']['hidden_instructions_ignored']} of "
-                                               rf"{big['grux_local']['hidden_instruction_cases']} held-out cases, against "
-                                               rf"{big['before_training']['hidden_instructions_ignored']}\b"),
+        "readme": (held_headline(big, v1["machine"]) if held4 else lead4) + [
             ("headline", "2B headline", rf"2B, made for 8 GB Macs, went from {small['before_training']['pass']} to "
                                         rf"{small['grux_local']['pass']} of {of}\b"),
             ("headline", "9B headline", rf"9B, made for {re.escape(nine['made_for'])}, went from "
@@ -729,7 +951,8 @@ def expected(v1):
             r for tag, d in t.items() if "previous_2b_same_machine" in d for r in rebuilt_headline(d)],
         "site": [
             ("headline", "4B lead", rf"the 4B got {big['grux_local']['pass']} right, against "
-                                    rf"{big['before_training']['pass']} for the same model before training"),
+                                    rf"{big['before_training']['pass']} for the same model before training"
+                                    + (rf" on (?:a|the) (?:\d+ GB )?{re.escape(machine_name(v1['machine']))}" if held4 else "")),
         ] + own + texts,
         # The model card carries the whole 4b-v2 section and the rebuilt 2B's; the Grux README one line (above).
         "card": own + texts + rebuilt,
