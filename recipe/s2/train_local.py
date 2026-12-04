@@ -456,6 +456,23 @@ def sent(cs):
     return [c for c in cs if c["id"] not in gone]
 
 
+def pick_families(arg, cs):
+    """The families a --families argument names (export_local.py, eval_run.py --set train_local), sorted:
+    comma-separated, spaces and case ignored, a name given twice kept once. None (no --families) is every family cs has
+    a job in. A name no job in cs has, or no name at all, refuses (SystemExit): an empty --families never falls through
+    to every family."""
+    have = sorted({c["family"] for c in cs})
+    if arg is None:
+        return have
+    want = sorted({n.strip().lower() for n in (arg.split(",") if isinstance(arg, str) else arg) if n.strip()})
+    unknown = [n for n in want if n not in have]
+    if unknown or not want:
+        why = f"{unknown}, not a family" if unknown else "no family"
+        raise SystemExit(f"REFUSED: --families {arg!r} names {why} of the train_local jobs ({', '.join(have)}); "
+                         "nothing is sampled or exported")
+    return want
+
+
 def case_sha(cs):
     return hashlib.sha256(json.dumps(cs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 

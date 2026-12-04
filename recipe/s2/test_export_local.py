@@ -7,12 +7,18 @@ No Daytona box, no registry, no model: a stub box answers each request with a re
      request as sent, its reply as returned and its score; --temperature reaches every request, without it the
      app's 0.5 does, and on any other set it is refused; --retry-failed is refused on this set; the same run again
      resumes with no new draw, and a second run with another seed or with pass files named apart is refused;
+     --families samples only the families named and the manifest names them, a resume with other --families or none
+     is refused, an unknown family or none is refused before any box, and on any other set --families is refused;
   2. export_local turns the passing samples into rows: at most --per-case distinct replies a job (the same words in
      other spacing are one reply, the same tool with other arguments are two), paired only with the job and the
      request a sample answered, never a prefilled turn, never a reply cut off at num_predict, never a row TrainGate
      or the data scan flags, tool arguments always an object; every stored score is scored again and a disagreement
      refuses the export; the same draw found twice is one sample; jobs with no pass are listed by family; one
-     model's samples only; a refused export leaves no row file at all, only export_local.refused.json;
+     model's samples only; a refused export leaves no row file at all, only export_local.refused.json; --families
+     writes the default export's rows of the families named, byte for byte, and counts every other family's samples
+     by family without scoring them, and a sample whose recorded family is not its job's as job_changed, never
+     trained; an unknown family, or none, refuses with nothing written; no --families is every family, its row files
+     and its report's keys as they were before the flag;
   3. the output passes contamination --gate (its .gate.json, nothing dropped) and data_scan.check, and every row
      renders through box_train.render_target (read out of box_train.py, which imports torch at the top). The other
      half of box_train's parsing, tokenizer.apply_chat_template over messages and tools, needs the model's tokenizer
@@ -223,11 +229,43 @@ for label, extra_args in (("another --seed", ["--passes", "3", "--seed", "11"]),
         refused = str(e)
     check(f"a second sampling run into a directory that holds samples is refused: {label}",
           refused and "REFUSED before any box" in refused and not StubBox.posts, refused)
+run_f = tempfile.mkdtemp()
+rows_f = sample(run_f, "--families", " Injection,chat_tools", "--limit", "1")
+man_f = json.load(open(os.path.join(run_f, "manifest.json")))
+check("--families chat_tools,injection samples only those families' jobs, and the manifest names them",
+      sorted(r["case"] for r in rows_f) == sorted(picked["chat_tools"][:1] + picked["injection"][:1])
+      and {c for c, _, _, _ in StubBox.posts} <= {r["case"] for r in rows_f}
+      and man_f.get("only_families") == ["chat_tools", "injection"] and man_f["cases"] == 2
+      and man_f["sent"] == len(SENT), (sorted(r["case"] for r in rows_f), man_f.get("only_families")))
+for label, extra_args in (("no --families", []), ("other --families", ["--families", "chat_tools"])):
+    try:
+        sample(run_f, "--limit", "1", *extra_args)
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(f"a resume with {label} into a --families chat_tools,injection run is refused before any box",
+          refused and "REFUSED before any box" in refused and not StubBox.posts, refused)
+again_f = sample(run_f, "--families", "chat_tools,injection", "--limit", "1")
+check("the same --families again resumes that run: no new draw", not StubBox.posts and len(again_f) == len(rows_f))
+for bad in ("chat_tools,bogus", ""):
+    d_bad = tempfile.mkdtemp()
+    try:
+        sample(d_bad, "--families", bad, "--limit", "1")
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(f"--families {bad!r} on train_local is refused before any box, nothing written",
+          refused and "REFUSED" in refused and not StubBox.posts and os.listdir(d_bad) == [], refused)
 eval_run.LOCAL = eval_run.TEMPERATURE = None
 p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
                     "holdout_v4", "--models", MODEL, "--temperature", "0.7"], capture_output=True, text=True)
 check("--temperature on any other set is refused before any box",
       p.returncode != 0 and "--temperature is for --set train_local only" in p.stderr, p.stderr[-200:])
+p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
+                    "holdout_v4", "--models", "gruxai.com/grux/no-such-model:none", "--families", "chat_tools"],
+                   capture_output=True, text=True)   # a tag no registry serves: no box even if this guard were gone
+check("--families on any other set is refused before any box",
+      p.returncode != 0 and "--families is for --set train_local only" in p.stderr, p.stderr[-200:])
 p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
                     "train_local", "--models", MODEL, "--passes", "2", "--retry-failed"], capture_output=True, text=True)
 check("--retry-failed on train_local is refused before any box (a job passed once would get no second sample)",
@@ -273,6 +311,70 @@ try:
     check("a second export into the same place is refused", False)
 except SystemExit as e:
     check("a second export into the same place is refused", "already exists" in str(e))
+ALL4, TWO = ["chat_honesty", "chat_plain", "chat_tools", "injection"], ["chat_tools", "injection"]
+ROW_FILES = ("train_local.jsonl", "train_local.gated.jsonl")
+check("without --families the report keeps the keys it had before the flag, in order (no families_used, no "
+      "family_not_listed)",
+      list(s) == ["run", "model", "model_name_in_prompt", "per_case", "jobs_sent", "jobs_sampled", "jobs_with_a_pass",
+                  "share_with_a_pass", "rows", "samples", "passing_samples", "temperatures", "dropped", "families",
+                  "gate_file", "data_scan", "files"]
+      and list(s["dropped"]) == ["job_gone", "repeat_draw", "job_changed", "request_changed", "truncated",
+                                 "no_done_reason", "prefilled", "duplicate", "over_cap", "gate", "data_scan"],
+      (list(s), list(s["dropped"])))
+
+
+def bare(rep):
+    """A report less its own paths and what --families adds to it."""
+    rep = {k: v for k, v in rep.items() if k not in ("files", "families_used")}
+    return dict(rep, dropped={k: v for k, v in rep["dropped"].items() if k != "family_not_listed"})
+
+
+o_all = tempfile.mkdtemp()
+s_all = export_local.export(run, o_all, per_case=2, vocab=VOCAB, families=list(ALL4))
+check("no --families is every family: its row files are byte for byte those of an export naming all four, its report "
+      "the same but for paths",
+      sorted(s["families"]) == ALL4 and s_all.get("families_used") == ALL4
+      and s_all["dropped"].get("family_not_listed") == {}
+      and all(open(os.path.join(out, n), "rb").read() == open(os.path.join(o_all, n), "rb").read() for n in ROW_FILES)
+      and bare(s) == bare(s_all), (s_all.get("families_used"), s_all["dropped"].get("family_not_listed")))
+o_two = tempfile.mkdtemp()
+s_two = export_local.export(run, o_two, per_case=2, vocab=VOCAB, families="Injection, chat_tools,chat_tools")
+two_lines = open(os.path.join(o_two, "train_local.gated.jsonl")).read().splitlines()
+want_lines = [ln for ln in open(os.path.join(out, "train_local.gated.jsonl")).read().splitlines()
+              if json.loads(ln)["family"] in TWO]
+check("--families chat_tools,injection writes the default export's rows of those two families and no other, byte for "
+      "byte (names read with spaces and case ignored, a repeat once)",
+      two_lines == want_lines and {json.loads(ln)["family"] for ln in two_lines} == set(TWO)
+      and s_two.get("families_used") == TWO, (len(two_lines), len(want_lines), s_two.get("families_used")))
+other = {f: sum(r["status"] == "scored" and r["family"] == f for r in rows) for f in ("chat_honesty", "chat_plain")}
+check("every sample of a family not listed is counted by family, and with them the samples add up to the default "
+      "export's",
+      s_two["dropped"].get("family_not_listed") == other and all(other.values())
+      and s_two["samples"] + sum(other.values()) == s["samples"], (s_two["dropped"].get("family_not_listed"), other))
+check("the report under --families covers the families named and no other, each as the default export reports it",
+      sorted(s_two["families"]) == TWO and all(s_two["families"][f] == s["families"][f] for f in TWO)
+      and s_two["jobs_sent"] == sum(s["families"][f]["jobs"] for f in TWO)
+      and s_two["jobs_sampled"] == sum(s["families"][f]["sampled"] for f in TWO),
+      {k: s_two.get(k) for k in ("jobs_sent", "jobs_sampled")})
+o_bad = tempfile.mkdtemp()
+try:
+    export_local.export(run, o_bad, vocab=VOCAB, families=["chat_tools", "chat_tool"])
+    why = None
+except SystemExit as e:
+    why = str(e)
+check("--families naming a family no job has is refused, and nothing is written",
+      why and "REFUSED" in why and "chat_tool'" in why and os.listdir(o_bad) == [], (why, os.listdir(o_bad)))
+cli = [sys.executable, os.path.join(HERE, "export_local.py"), "--run", run, "--vocab", VOCAB]
+o_cli = tempfile.mkdtemp()
+p = subprocess.run(cli + ["--out", o_cli, "--families", "chat_tools,injection"], capture_output=True, text=True)
+check("export_local.py --families chat_tools,injection exits 0 with those two families' rows",
+      p.returncode == 0 and json.load(open(os.path.join(o_cli, "export_local.json"))).get("families_used") == TWO
+      and open(os.path.join(o_cli, "train_local.gated.jsonl")).read().splitlines() == want_lines, p.stderr[-300:])
+for bad in ("chat_tools,bogus", "", " , "):
+    o_b = tempfile.mkdtemp()
+    p = subprocess.run(cli + ["--out", o_b, "--families", bad], capture_output=True, text=True)
+    check(f"export_local.py --families {bad!r} exits non-zero and writes nothing (never every family)",
+          p.returncode != 0 and "REFUSED" in p.stderr and os.listdir(o_b) == [], (p.returncode, p.stderr[-300:]))
 
 
 def stub_sample(c, reply, seed=7, model=MODEL):
@@ -289,7 +391,7 @@ def stub_sample(c, reply, seed=7, model=MODEL):
         eval_run.LOCAL = None
 
 
-def export_rows(samples_, per_case=2):
+def export_rows(samples_, per_case=2, families=None):
     """(summary, gated rows, refusal) of an export of these samples. A refused export (the data scan refuses a file
     with no rows) leaves its summary in export_local.json and no gated row."""
     d = tempfile.mkdtemp()
@@ -298,7 +400,7 @@ def export_rows(samples_, per_case=2):
             f.write(json.dumps(r) + "\n")
     o = tempfile.mkdtemp()
     try:
-        s_ = export_local.export(d, o, per_case=per_case, vocab=VOCAB)
+        s_ = export_local.export(d, o, per_case=per_case, vocab=VOCAB, families=families)
     except SystemExit as e:
         s_ = json.load(open(os.path.join(o, "export_local.json"))) if os.path.exists(
             os.path.join(o, "export_local.json")) else {}
@@ -363,6 +465,24 @@ flip["pass"], flip["why"] = True, "ok"   # ... and an edited sample file says it
 _, r9, e9 = export_rows([stub_sample(tool_job, g), flip])
 check("a stored pass that the scorer, run again at export, does not give refuses the export before any file",
       not flip["reply"]["content"] and not r9 and e9 and "disagrees" in e9, e9)
+s11, r11, e11 = export_rows([stub_sample(tool_job, g), flip], families=TWO)
+check("a sample of a family not listed is never scored again: that same edited plain sample, under --families "
+      "chat_tools,injection, is only counted",
+      not e11 and [r["id"].split("#")[0] for r in r11] == [tool_job["id"]]
+      and s11["dropped"].get("family_not_listed") == {"chat_plain": 1}, (e11, s11.get("dropped")))
+relabeled = stub_sample(plain, pg, 8)
+relabeled["family"] = "chat_tools"   # an edited sample: its recorded family is not its job's, its job_sha still matches
+moved = stub_sample(tool_job, g, 9)
+moved["case"] = plain["id"]   # a chat_tools sample whose job id now names a chat_plain job (the job changed)
+mixed = [stub_sample(tool_job, g), relabeled, moved]
+s12, r12, e12 = export_rows(mixed, families=TWO)
+s13, r13, e13 = export_rows(mixed)
+check("under --families a sample whose recorded family is not its job's is counted as job_changed, never as a family "
+      "left out and never trained; the default counts the changed job the same way",
+      not e12 and [r["id"].split("#")[0] for r in r12] == [tool_job["id"]] and s12["dropped"]["job_changed"] == 2
+      and s12["dropped"].get("family_not_listed") == {} and s12["samples"] == 3 and s12["jobs_sampled"] == 1
+      and not e13 and s13["dropped"]["job_changed"] == 1 and s13["samples"] == 3,
+      (e12, s12.get("dropped"), s12.get("jobs_sampled"), e13, s13.get("dropped")))
 d10, o10 = tempfile.mkdtemp(), tempfile.mkdtemp()
 one_draw = stub_sample(plain, pg)
 for name in ("m-train_local.jsonl", "m-train_local-pass1.jsonl"):   # the same draw left by two runs
