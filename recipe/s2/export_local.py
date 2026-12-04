@@ -26,10 +26,11 @@ models in one run are refused.
 --families chat_tools,injection exports only the families named, for a reward sound on those alone: a sample of any
 other family is neither scored nor paired, only counted by family (dropped.family_not_listed). A sample whose recorded
 family is not its job's family (the job changed since sampling, or the sample was edited) is counted as job_changed,
-never as a family left out, and never trained. The report's families block, jobs_sent, jobs_sampled and samples cover
-the families named (families_used) and no other; the one-model check, temperatures, job_gone and repeat_draw still
-read every sample in the run. A name no train_local job has, or no name at all, refuses before any file is written.
-Without --families every family is exported.
+never as a family left out, and never trained. The report's families block, jobs_sent and jobs_sampled cover the
+families named (families_used) and no other; samples covers the families named plus every job_changed sample (so
+samples plus dropped.family_not_listed is the default export's samples); the one-model check, temperatures, job_gone
+and repeat_draw still read every sample in the run. A name no train_local job has, or no name at all, refuses before
+any file is written. Without --families every family is exported.
 
   GRUX_DATA_SCAN_VOCAB=<file>[:<file>] python3 recipe/s2/export_local.py --run <eval_run dir> [--per-case 2]
       [--families <f>,<f>] [--out <dir>]   writes <out>/train_local.jsonl, train_local.gated.jsonl (+ .gate.json),
