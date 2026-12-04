@@ -659,6 +659,10 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
     def naming(rel, model):
         line = json.loads(open(path(rel)).readline())
         assert line["model"] == model, line
+        # The file-naming scorer (the Mac mini's fname-ab/ab.py, not this repository's recipe) was last written before
+        # either run, so both ran the same file.
+        assert all(src[f"mini/fname-ab/{n}"]["written"] < src[rel]["written"]
+                   for n in ("ab.py", "score.py", "system.txt", "gold.jsonl")), rel
         return {"measured": day(rel), "pass": line["useful"], "of": line["of"], "p50_ms": line["p50_ms"], "p95_ms": line["p95_ms"]}
 
     # The training box's gate on this build (seed 7), its S1 mean read again from the three passes it averaged, and
@@ -732,6 +736,9 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                                                          "start"},
                 "file_naming": {"task_set": "Grux 3.3.1's own file-naming prompt on held-out file naming's 92 text "
                                             "items, at num_ctx 16,384; a name counts when it carries the item's key words",
+                                "scorer": "the Mac mini's own file-naming script, not this repository's recipe: "
+                                          f"mini/fname-ab/ab.py (sha256 {src['mini/fname-ab/ab.py']['sha256'][:8]}) with "
+                                          "score.py, system.txt and gold.jsonl beside it, the same files for both runs",
                                 "grux_local": naming("mini/fname-ab/fn16k-grux-local_4b-r5mlx.txt", "grux-local:4b-r5mlx"),
                                 "previous_4b_same_machine": naming("mini/fname-ab/fn-grux-local_4b-16384.txt", "grux-local:4b")}},
             "training": {"rows": man["train_rows"], "data": f"round 5's training mix ({r5_gate['source']}), the rows the "

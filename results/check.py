@@ -365,6 +365,25 @@ def unscoped(text, sentences, tables, scoped, v1):
     return n, bad
 
 
+def long_date(iso):
+    """"2026-12-03" as the card says it, "December 3, 2026"."""
+    y, m, dd = (int(x) for x in iso.split("-"))
+    return f"{['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m - 1]} {dd}, {y}"
+
+
+def held_chat_ban(tag, d):
+    """A tag whose held-out sets ran on another Mac has no chat time a surface states (the brief: that Mac's speed is
+    not a card number). Matches only when no such time sits next to the tag's label, in either order, whatever other
+    tag shares the same rounded value (the 4b-v2's 1.74 s rounds to the 4b's 1.7 s)."""
+    xs = sorted({f"{r['chat_p95_s']:.1f}" for m, r in runs_of(d, None) if m == d["grux_local_machine"]})
+    L = re.escape(d["size"])
+    t = "|".join(re.escape(x) for x in xs)
+    bad = (rf"(?<![\d.])(?:{t}) ?s(?:econds)?\b[^.\n]{{0,40}}?(?<![\w.]){L}\b(?! v2)|"
+           rf"(?<![\w.]){L}\b(?! v2)[^.\n]{{0,60}}?(?<![\d.])(?:{t}) ?s(?:econds)?\b")
+    return ("held", f"{d['size']}: no chat time from the {machine_name(d['grux_local_machine'])} ({', '.join(xs)} s)",
+            rf"\A(?![\s\S]*?(?:{bad}))")
+
+
 def pct(n, of):
     return round(100 * n / of)
 
@@ -715,13 +734,18 @@ def held_rows(tag, d, top):
          rf"peak footprint over the local turns[^0-9]{{0,60}}? {fp[P]:.1f} GB {fp['grux_local']:.1f} GB"),
         ("held", f"{T}: the gate, quoted", re.escape(g["said"])),
         ("held", f"{T}: the gate's S1 passes",
-         rf"\b{g['s1_passes'][0]} of {g['s1_of']} in each of its {WORDS[len(g['s1_passes'])]} passes\b"
+         rf"\b{g['s1_passes'][0]} out of {g['s1_of']} in each of its {WORDS[len(g['s1_passes'])]} passes\b"
          if len(set(g["s1_passes"])) == 1 else r"(?!)"),
         ("held", f"{T}: the gate's held-out v3 mean and bar",
          rf"\b{g['held_out_v3_mean_pct']:.1f}%[^.]{{0,80}}?\b{g['held_out_v3_bar_pct']:.1f}% bar\b"),
         ("held", f"{T}: the second seed's gate", re.escape(g["second_seed"]["fails"][0])),
-        ("held", f"{T}: S1 on the {machine_name(d['grux_local_machine'])}", rf"\b{sa['pass']} against {sb['pass']} of {sa['of']}\b"),
-        ("held", f"{T}: the waiver", r"\bDotcomJack waived the rule for this build on December 3, 2026\b"),
+        ("held", f"{T}: S1 on the {machine_name(d['grux_local_machine'])}, with its lost cases",
+         rf"\({sa['pass']} against {sb['pass']} of {sa['of']}: {re.escape(d['s1']['moved']['broken'][0])}\b"
+         if d["s1"]["moved"]["broken"] else r"(?!)"),
+        ("held", f"{T}: the waiver", rf"\bDotcomJack waived the rule for this build on {long_date(d['published'])}\b"),
+        ("held", f"{T}: the day it replaced the build before it",
+         rf"\bIt replaced the first {T} \(manifest `?{re.escape(d['previous_4b_same_machine_model'].split('manifest ')[1].split(',')[0])}`?\) on "
+         rf"{long_date(d['published'])}\b"),
         ("held", f"{T}: its training recipe",
          rf"\bLoRA \(rank {d['training']['lora_rank']}, {WORDS[int(d['training']['epochs'])]} epochs?\)"
          if float(d["training"]["epochs"]).is_integer() else r"(?!)"),
@@ -774,7 +798,7 @@ def held_allowed(d, allowed):
     sa, sb = d["s1"]["grux_local"], d["s1"]["previous_4b_same_machine"]
     for r in (sa, sb):
         allowed["of_tasks"][r["of"]].add(r["pass"])
-    allowed["of_tasks"][d["box_gate"]["s1_of"]] |= set(d["box_gate"]["s1_passes"])
+    # The gate's per-pass count is said "out of", so no "N of 273" but the two builds' S1 counts passes.
     lt, fn = d["mac_mini"]["local_turns"], d["mac_mini"]["file_naming"]
     for k in ("grux_local", "previous_4b_same_machine"):
         r = lt[k]
@@ -868,6 +892,8 @@ def expected(v1):
         allowed["gb"].add(f"{d['loaded_gb']:.2f}")
         if not held:
             allowed["s"].add(f"{a['chat_p95_s']:.1f}")
+        if held:
+            rows.append(held_chat_ban(tag, d))
         if "previous_4b_same_machine" in d:   # the build it replaced, on the same Mac, beside it on the card
             rebuilt += held_rows(tag, d, v1["machine"])
             for r in [r for _, r in runs_of(d, v1["machine"])]:

@@ -29,6 +29,10 @@ def mini():
             f[f"mini/runs/{run}/{name}{x}"] = f"{E}/runs/{run}/{name}{x}"
     f["mini/fname-ab/fn16k-grux-local_4b-r5mlx.txt"] = f"{E}/fn16k-grux-local_4b-r5mlx.txt"
     f["mini/fname-ab/fn-grux-local_4b-16384.txt"] = f"{E}/fname-ab/fn-grux-local_4b-16384.txt"
+    # The file-naming scorer both runs used (not part of this repository's recipe), its prompt and its gold labels;
+    # the 92 items' HTML (fname-ab/src/) stays on the Mac mini.
+    for n in ("ab.py", "score.py", "system.txt", "gold.jsonl"):
+        f[f"mini/fname-ab/{n}"] = f"{E}/fname-ab/{n}"
     for n in ("params-grux-local_4b-r5mlx.txt", "params-shipped-4b.txt"):
         f[f"mini/{n}"] = f"{E}/{n}"
     for n in ("r5mlx4b.sh", "r5mlx4b.log", "run-base49.sh", "run-base49.log"):

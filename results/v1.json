@@ -1517,6 +1517,7 @@
     },
     "file_naming": {
      "task_set": "Grux 3.3.1's own file-naming prompt on held-out file naming's 92 text items, at num_ctx 16,384; a name counts when it carries the item's key words",
+     "scorer": "the Mac mini's own file-naming script, not this repository's recipe: mini/fname-ab/ab.py (sha256 27e00149) with score.py, system.txt and gold.jsonl beside it, the same files for both runs",
      "grux_local": {
       "measured": "2026-11-29",
       "pass": 81,

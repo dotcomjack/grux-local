@@ -129,6 +129,11 @@
   "bytes": 461,
   "written": "2026-12-03T18:21:39"
  },
+ "mini/fname-ab/ab.py": {
+  "sha256": "27e00149f18ed71e5c3cda96a2b5c5ed16dcc22dc9704a0eb72f64776bf6b297",
+  "bytes": 2647,
+  "written": "2026-11-23T20:38:17"
+ },
  "mini/fname-ab/fn-grux-local_4b-16384.txt": {
   "sha256": "9c8266c3f7d2f08c2200e8c3bdafba26844acdd05a4b44f6d31d059a8cb6629f",
   "bytes": 1330,
@@ -138,6 +143,21 @@
   "sha256": "587a9bd6ec6b06d74c0679c41ff1126395abe3e887e7a25d16560a3b8ecc6fce",
   "bytes": 1343,
   "written": "2026-11-29T12:28:35"
+ },
+ "mini/fname-ab/gold.jsonl": {
+  "sha256": "921018ca83418f01a77fb3351b72e128e267cf190199b74f3eb713cf05b2bc11",
+  "bytes": 21538,
+  "written": "2026-11-23T19:58:13"
+ },
+ "mini/fname-ab/score.py": {
+  "sha256": "c7c26650f1874a681903dec7e9e9f48cf8f4a8248c60ed8c1370120bbc745609",
+  "bytes": 10695,
+  "written": "2026-11-23T19:58:13"
+ },
+ "mini/fname-ab/system.txt": {
+  "sha256": "758d47478f321aef341f907e694e99285f88be83a4cc051071baa624e7432253",
+  "bytes": 1158,
+  "written": "2026-11-23T19:58:13"
  },
  "mini/params-grux-local_4b-r5mlx.txt": {
   "sha256": "377832e2be39f7aeab9023098cf209591079c6247c6e87b1f8d2d6efa17877c2",
