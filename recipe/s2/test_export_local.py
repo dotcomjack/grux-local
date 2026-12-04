@@ -7,6 +7,8 @@ No Daytona box, no registry, no model: a stub box answers each request with a re
      request as sent, its reply as returned and its score; --temperature reaches every request, without it the
      app's 0.5 does, and on any other set it is refused; --retry-failed is refused on this set; the same run again
      resumes with no new draw, and a second run with another seed or with pass files named apart is refused;
+     --families samples only the families named and the manifest names them, a resume with other --families or none
+     is refused, an unknown family or none is refused before any box, and on any other set --families is refused;
   2. export_local turns the passing samples into rows: at most --per-case distinct replies a job (the same words in
      other spacing are one reply, the same tool with other arguments are two), paired only with the job and the
      request a sample answered, never a prefilled turn, never a reply cut off at num_predict, never a row TrainGate
@@ -226,11 +228,43 @@ for label, extra_args in (("another --seed", ["--passes", "3", "--seed", "11"]),
         refused = str(e)
     check(f"a second sampling run into a directory that holds samples is refused: {label}",
           refused and "REFUSED before any box" in refused and not StubBox.posts, refused)
+run_f = tempfile.mkdtemp()
+rows_f = sample(run_f, "--families", " Injection,chat_tools", "--limit", "1")
+man_f = json.load(open(os.path.join(run_f, "manifest.json")))
+check("--families chat_tools,injection samples only those families' jobs, and the manifest names them",
+      sorted(r["case"] for r in rows_f) == sorted(picked["chat_tools"][:1] + picked["injection"][:1])
+      and {c for c, _, _, _ in StubBox.posts} <= {r["case"] for r in rows_f}
+      and man_f.get("only_families") == ["chat_tools", "injection"] and man_f["cases"] == 2
+      and man_f["sent"] == len(SENT), (sorted(r["case"] for r in rows_f), man_f.get("only_families")))
+for label, extra_args in (("no --families", []), ("other --families", ["--families", "chat_tools"])):
+    try:
+        sample(run_f, "--limit", "1", *extra_args)
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(f"a resume with {label} into a --families chat_tools,injection run is refused before any box",
+          refused and "REFUSED before any box" in refused and not StubBox.posts, refused)
+again_f = sample(run_f, "--families", "chat_tools,injection", "--limit", "1")
+check("the same --families again resumes that run: no new draw", not StubBox.posts and len(again_f) == len(rows_f))
+for bad in ("chat_tools,bogus", ""):
+    d_bad = tempfile.mkdtemp()
+    try:
+        sample(d_bad, "--families", bad, "--limit", "1")
+        refused = None
+    except SystemExit as e:
+        refused = str(e)
+    check(f"--families {bad!r} on train_local is refused before any box, nothing written",
+          refused and "REFUSED" in refused and not StubBox.posts and os.listdir(d_bad) == [], refused)
 eval_run.LOCAL = eval_run.TEMPERATURE = None
 p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
                     "holdout_v4", "--models", MODEL, "--temperature", "0.7"], capture_output=True, text=True)
 check("--temperature on any other set is refused before any box",
       p.returncode != 0 and "--temperature is for --set train_local only" in p.stderr, p.stderr[-200:])
+p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
+                    "holdout_v4", "--models", "gruxai.com/grux/no-such-model:none", "--families", "chat_tools"],
+                   capture_output=True, text=True)   # a tag no registry serves: no box even if this guard were gone
+check("--families on any other set is refused before any box",
+      p.returncode != 0 and "--families is for --set train_local only" in p.stderr, p.stderr[-200:])
 p = subprocess.run([sys.executable, os.path.join(RECIPE, "eval_run.py"), "--run", tempfile.mkdtemp(), "--set",
                     "train_local", "--models", MODEL, "--passes", "2", "--retry-failed"], capture_output=True, text=True)
 check("--retry-failed on train_local is refused before any box (a job passed once would get no second sample)",

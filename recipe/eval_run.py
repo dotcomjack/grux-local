@@ -18,6 +18,8 @@ times per job: pass k sends seed + k - 1, and --temperature T replaces the app's
 held-out local's scorer and written with its full request, its full reply and the score, so s2/export_local.py can
 rebuild the training row and pair it only with the request it answered. Jobs go out one window at a time (Ollama
 reloads the runner when num_ctx changes); jobs 3.3.1 answers with no model are listed in the manifest, never sent.
+--families chat_tools,injection samples only those families' jobs (default: every family); the manifest names them
+(only_families) and a resume into the directory is held to them.
 """
 import argparse
 import urllib.error
@@ -278,19 +280,20 @@ def todo_for(cases, have):
     return interleave(todo) if KEEP_RAW else todo
 
 
-def local_run_conflict(run_dir, models, passes, seed, temperature):
+def local_run_conflict(run_dir, models, passes, seed, temperature, families=None):
     """Why a train_local run may not sample into run_dir, or None. A directory holds one sampling run. Resuming it is
-    fine: the same models, seed and temperature, and pass files this run would write. A run with another seed or
-    temperature, or a directory holding sample files named apart from this run's (--passes 1 writes
-    <model>-train_local.jsonl, --passes K writes -pass1 to -passK), would draw pass 1 at the same seed a second time
-    and count it twice."""
+    fine: the same models, seed, temperature and --families (None: every family), and pass files this run would write.
+    A run with another seed or temperature, or a directory holding sample files named apart from this run's (--passes
+    1 writes <model>-train_local.jsonl, --passes K writes -pass1 to -passK), would draw pass 1 at the same seed a
+    second time and count it twice; one with other --families would leave a manifest naming other jobs than the
+    directory holds."""
     old = os.path.join(run_dir, "manifest.json")
     if os.path.exists(old):
         m = json.load(open(old))
-        was = (m.get("models"), m.get("seed"), m.get("temperature"))
-        if m.get("set") != "train_local" or was != (models, seed, temperature):
-            return (f"{run_dir} holds a {m.get('set')} run (models, seed, temperature {was}); this train_local run is "
-                    f"{(models, seed, temperature)}: sample into a new directory")
+        was = (m.get("models"), m.get("seed"), m.get("temperature"), m.get("only_families"))
+        if m.get("set") != "train_local" or was != (models, seed, temperature, families):
+            return (f"{run_dir} holds a {m.get('set')} run (models, seed, temperature, families {was}); this "
+                    f"train_local run is {(models, seed, temperature, families)}: sample into a new directory")
     mine = {m.replace(":", "_").replace("/", "_") + "-train_local" + (f"-pass{k}" if passes > 1 else "") + ".jsonl"
             for m in models for k in range(1, passes + 1)}
     others = sorted(f for f in os.listdir(run_dir) if "-train_local" in f and f.endswith(".jsonl") and f not in mine)
@@ -455,6 +458,8 @@ def main():
     ap.add_argument("--temperature", type=float, default=None,
                     help="train_local only: options.temperature on every request (default: the app's own 0.5); "
                          "scoring runs keep their baseline's sampling")
+    ap.add_argument("--families", default=None,
+                    help="train_local only: sample only these families' jobs, comma-separated (default: every family)")
     ap.add_argument("--seed", type=int, default=None, help="request seed; with --retry-failed pass k uses seed + k - 1")
     ap.add_argument("--hint-from-pass", type=int, default=0,
                     help="train_v3: from this pass on, the teacher's system prompt carries the family hint (0 = never)")
@@ -482,6 +487,8 @@ def main():
         raise SystemExit("--num-batch is for --set train_v3 only: a scoring run keeps its baseline's runtime")
     if a.temperature is not None and a.set != "train_local":
         raise SystemExit("--temperature is for --set train_local only: a scoring run keeps its baseline's sampling")
+    if a.families is not None and a.set != "train_local":
+        raise SystemExit("--families is for --set train_local only: a scoring run scores every family")
     if a.retry_failed and a.set == "train_local":
         raise SystemExit("--retry-failed is not for --set train_local: every pass samples every job, or a job the model "
                          "passed once never gets the second reply --per-case can keep")
@@ -507,6 +514,9 @@ def main():
         cases = train_local.sent(every)   # 3.3.1 answers the rest itself: listed in the manifest, never sent
         extra = {"sent": len(cases), "not_sent": train_local.not_sent(every),
                  "dropped_before_sampling": len(train_local.dropped())}
+        if a.families is not None:   # only these families are sampled; a resume is held to them (local_run_conflict)
+            extra["only_families"] = train_local.pick_families(a.families, cases)
+            cases = [c for c in cases if c["family"] in extra["only_families"]]
     else:
         cases = V3.cases() if V3 else suite.cases()
     base_seed = a.seed if a.seed is not None else suite.SEED
@@ -525,7 +535,7 @@ def main():
             models = [m for m in models if m in a.models.split(",")]
         models.sort(key=lambda mid: next(m["memGB"] for m in pool if m["id"] == mid))
     if LOCAL is not None:
-        why = local_run_conflict(run_dir, models, a.passes, base_seed, a.temperature)
+        why = local_run_conflict(run_dir, models, a.passes, base_seed, a.temperature, extra.get("only_families"))
         if why:
             raise SystemExit("REFUSED before any box: " + why)
         extra["seed"] = base_seed   # the next run into this directory is held to it
