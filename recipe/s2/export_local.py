@@ -23,8 +23,14 @@ is exit 1 and leaves no row file at all, gated or not; the report is kept as exp
 The rows of one model's samples only: rejection sampling trains a model on its own replies, so samples from two
 models in one run are refused.
 
+--families chat_tools,injection exports only the families named, for a reward sound on those alone: a sample of any
+other family is neither scored nor paired, only counted by family (dropped.family_not_listed), and the report covers
+the families named (families_used) and no other. A name no train_local job has, or no name at all, refuses before any
+file is written. Without --families every family is exported.
+
   GRUX_DATA_SCAN_VOCAB=<file>[:<file>] python3 recipe/s2/export_local.py --run <eval_run dir> [--per-case 2]
-      [--out <dir>]   writes <out>/train_local.jsonl, train_local.gated.jsonl (+ .gate.json), export_local.json
+      [--families <f>,<f>] [--out <dir>]   writes <out>/train_local.jsonl, train_local.gated.jsonl (+ .gate.json),
+      export_local.json
 """
 import argparse
 import glob
@@ -75,7 +81,7 @@ def reply_key(reply):
     return suite._norm(text) or text.strip(), json.dumps(calls(reply), sort_keys=True, ensure_ascii=False)
 
 
-def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
+def export(run_dir, out_dir, per_case=PER_CASE, vocab="", families=None):
     terms = data_scan.load_terms(vocab)
     if not terms:
         raise SystemExit("no identity vocabulary (GRUX_DATA_SCAN_VOCAB or --vocab): refusing to export rows no scan read")
@@ -88,6 +94,7 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
     every = train_local.cases()
     gone = train_local.not_sent(every)
     by_id = {c["id"]: c for c in every if c["id"] not in gone}
+    use = train_local.pick_families(families, by_id.values())   # every family unless --families names some
     rows_in = samples(run_dir)
     models = sorted({r.get("model") for _, _, r in rows_in if r.get("status") == "scored"})
     if len(models) > 1:
@@ -96,6 +103,8 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
     gate = ct.TrainGate()
     drop = {"job_gone": 0, "repeat_draw": 0, "job_changed": 0, "request_changed": 0, "truncated": 0,
             "no_done_reason": 0, "prefilled": 0, "duplicate": 0, "over_cap": 0, "gate": {}, "data_scan": {}}
+    if families is not None:
+        drop["family_not_listed"] = {}
     seen, kept, sampled, passing, rebuilt, drawn, disagree = {}, {}, {}, {}, {}, set(), []
     out_rows = []
     for _, _, r in sorted(rows_in, key=lambda x: (x[2].get("seed") or 0, x[0], x[1])):
@@ -110,6 +119,9 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
             drop["repeat_draw"] += 1
             continue
         drawn.add(draw)
+        if case["family"] not in use:   # --families left it out: neither scored nor paired, counted by family
+            drop["family_not_listed"][case["family"]] = drop["family_not_listed"].get(case["family"], 0) + 1
+            continue
         sampled[case["id"]] = sampled.get(case["id"], 0) + 1
         if r.get("job_sha") != train_local.case_sha([case]):
             drop["job_changed"] += 1
@@ -172,7 +184,7 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
     gate_rep = ct.gate_file(paths["train_local.jsonl"], paths["train_local.gated.jsonl"], gate=gate)
     scan_ok, scan_msg = data_scan.check(paths["train_local.gated.jsonl"], vocab)
     fams = {}
-    for fam in sorted({c["family"] for c in by_id.values()}):
+    for fam in use:
         jobs = [i for i, c in by_id.items() if c["family"] == fam]
         tried = [i for i in jobs if sampled.get(i)]
         hit = [i for i in tried if kept.get(i)]
@@ -188,7 +200,8 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab=""):
                # ABOUT_YOU in every row's system prompt names this (local_turn.display_name): the model trained on these
                # rows reads its own name the same way only when its tag gives the same name
                "model_name_in_prompt": train_local.lt.display_name(models[0]) if models else None, "per_case": per_case,
-               "jobs_sent": len(by_id), "jobs_sampled": len(tried),
+               **({"families_used": use} if families is not None else {}),
+               "jobs_sent": sum(c["family"] in use for c in by_id.values()), "jobs_sampled": len(tried),
                "jobs_with_a_pass": sum(bool(passing.get(i)) for i in tried),
                "share_with_a_pass": round(sum(bool(passing.get(i)) for i in tried) / len(tried), 3) if tried else None,
                "rows": len(out_rows), "samples": sum(sampled.values()), "passing_samples": sum(passing.values()),
@@ -214,13 +227,15 @@ def main():
     ap.add_argument("--out", default="", help="where to write (default: the run directory)")
     ap.add_argument("--per-case", type=int, default=PER_CASE, help="at most this many distinct passing replies a job")
     ap.add_argument("--vocab", default="", help="identity vocabulary files for data_scan (default GRUX_DATA_SCAN_VOCAB)")
+    ap.add_argument("--families", default=None, help="only these families' samples become rows, comma-separated "
+                    "(default: every family); any other family's samples are counted by family, never scored")
     a = ap.parse_args()
-    s = export(a.run, a.out or a.run, a.per_case, a.vocab or os.environ.get("GRUX_DATA_SCAN_VOCAB", ""))
+    s = export(a.run, a.out or a.run, a.per_case, a.vocab or os.environ.get("GRUX_DATA_SCAN_VOCAB", ""), a.families)
     for fam, f in s["families"].items():
         print(f"{fam:13s} jobs {f['jobs']:5d}  sampled {f['sampled']:5d}  with a pass {f['with_a_pass']:5d} "
               f"({f['share_with_a_pass']})  rows {f['rows']:5d}  zero-pass {len(f['zero_pass'])}  passed, not trained "
               f"{len(f['passed_not_trained'])}")
-    print(json.dumps({k: s[k] for k in ("dropped", "gate_file", "data_scan")}, indent=1))
+    print(json.dumps({k: s[k] for k in ("families_used", "dropped", "gate_file", "data_scan") if k in s}, indent=1))
     print(f"EXPORT: {s['rows']} rows from {s['jobs_with_a_pass']} of {s['jobs_sampled']} sampled jobs "
           f"({s['share_with_a_pass']}), at most {s['per_case']} a job; {s['files']['train_local.gated.jsonl']}")
 
