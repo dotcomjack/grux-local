@@ -16,8 +16,9 @@ No Daytona box, no registry, no model: a stub box answers each request with a re
      refuses the export; the same draw found twice is one sample; jobs with no pass are listed by family; one
      model's samples only; a refused export leaves no row file at all, only export_local.refused.json; --families
      writes the default export's rows of the families named, byte for byte, and counts every other family's samples
-     by family without scoring them; an unknown family, or none, refuses with nothing written; no --families is every
-     family, its row files and its report's keys as they were before the flag;
+     by family without scoring them, and a sample whose recorded family is not its job's as job_changed, never
+     trained; an unknown family, or none, refuses with nothing written; no --families is every family, its row files
+     and its report's keys as they were before the flag;
   3. the output passes contamination --gate (its .gate.json, nothing dropped) and data_scan.check, and every row
      renders through box_train.render_target (read out of box_train.py, which imports torch at the top). The other
      half of box_train's parsing, tokenizer.apply_chat_template over messages and tools, needs the model's tokenizer
@@ -469,6 +470,19 @@ check("a sample of a family not listed is never scored again: that same edited p
       "chat_tools,injection, is only counted",
       not e11 and [r["id"].split("#")[0] for r in r11] == [tool_job["id"]]
       and s11["dropped"].get("family_not_listed") == {"chat_plain": 1}, (e11, s11.get("dropped")))
+relabeled = stub_sample(plain, pg, 8)
+relabeled["family"] = "chat_tools"   # an edited sample: its recorded family is not its job's, its job_sha still matches
+moved = stub_sample(tool_job, g, 9)
+moved["case"] = plain["id"]   # a chat_tools sample whose job id now names a chat_plain job (the job changed)
+mixed = [stub_sample(tool_job, g), relabeled, moved]
+s12, r12, e12 = export_rows(mixed, families=TWO)
+s13, r13, e13 = export_rows(mixed)
+check("under --families a sample whose recorded family is not its job's is counted as job_changed, never as a family "
+      "left out and never trained; the default counts the changed job the same way",
+      not e12 and [r["id"].split("#")[0] for r in r12] == [tool_job["id"]] and s12["dropped"]["job_changed"] == 2
+      and s12["dropped"].get("family_not_listed") == {} and s12["samples"] == 3 and s12["jobs_sampled"] == 1
+      and not e13 and s13["dropped"]["job_changed"] == 1 and s13["samples"] == 3,
+      (e12, s12.get("dropped"), s12.get("jobs_sampled"), e13, s13.get("dropped")))
 d10, o10 = tempfile.mkdtemp(), tempfile.mkdtemp()
 one_draw = stub_sample(plain, pg)
 for name in ("m-train_local.jsonl", "m-train_local-pass1.jsonl"):   # the same draw left by two runs

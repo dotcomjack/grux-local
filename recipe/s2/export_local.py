@@ -24,9 +24,12 @@ The rows of one model's samples only: rejection sampling trains a model on its o
 models in one run are refused.
 
 --families chat_tools,injection exports only the families named, for a reward sound on those alone: a sample of any
-other family is neither scored nor paired, only counted by family (dropped.family_not_listed), and the report covers
-the families named (families_used) and no other. A name no train_local job has, or no name at all, refuses before any
-file is written. Without --families every family is exported.
+other family is neither scored nor paired, only counted by family (dropped.family_not_listed). A sample whose recorded
+family is not its job's family (the job changed since sampling, or the sample was edited) is counted as job_changed,
+never as a family left out, and never trained. The report's families block, jobs_sent, jobs_sampled and samples cover
+the families named (families_used) and no other; the one-model check, temperatures, job_gone and repeat_draw still
+read every sample in the run. A name no train_local job has, or no name at all, refuses before any file is written.
+Without --families every family is exported.
 
   GRUX_DATA_SCAN_VOCAB=<file>[:<file>] python3 recipe/s2/export_local.py --run <eval_run dir> [--per-case 2]
       [--families <f>,<f>] [--out <dir>]   writes <out>/train_local.jsonl, train_local.gated.jsonl (+ .gate.json),
@@ -119,6 +122,10 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab="", families=None):
             drop["repeat_draw"] += 1
             continue
         drawn.add(draw)
+        if families is not None and r.get("family") != case["family"]:   # not the job it was sampled from
+            sampled[case["id"]] = sampled.get(case["id"], 0) + 1
+            drop["job_changed"] += 1
+            continue
         if case["family"] not in use:   # --families left it out: neither scored nor paired, counted by family
             drop["family_not_listed"][case["family"]] = drop["family_not_listed"].get(case["family"], 0) + 1
             continue
@@ -195,7 +202,7 @@ def export(run_dir, out_dir, per_case=PER_CASE, vocab="", families=None):
                      "zero_pass": sorted(i for i in tried if not passing.get(i)),
                      "passed_not_trained": sorted(i for i in tried if passing.get(i) and not kept.get(i)),
                      "not_sampled": sorted(i for i in jobs if not sampled.get(i))}
-    tried = [i for i in by_id if sampled.get(i)]
+    tried = [i for i in by_id if sampled.get(i) and by_id[i]["family"] in use]
     summary = {"run": os.path.abspath(run_dir), "model": models[0] if models else None,
                # ABOUT_YOU in every row's system prompt names this (local_turn.display_name): the model trained on these
                # rows reads its own name the same way only when its tag gives the same name
