@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""The GRPO trainer's parts that run without a GPU (s2/grpo_box.py, s2/grpo_run.py, s2/grpo_capture.py), at $0:
+
+  - only chat_tools and injection jobs are trained or captured: a jobs file, a --plan or a family list naming any other
+    family is refused (a constant reply passes every chat_plain and chat_honesty job, results/grpo-spike-20261128);
+  - a group whose replies all score alike carries no advantage (skipped), a mixed group's advantages sum to zero;
+  - the draws of a step depend only on (step, seed), each epoch takes every job once, so a resume draws what an
+    unbroken run would;
+  - a reply Ollama could not parse scores 0; a reply the scorer passes scores 1, read through the parser port;
+  - the box gets the scorer's six modules and nothing else of the recipe: score_local runs on a job alone, with no
+    Grux source (every sent sound job, its ideal reply, in a fresh interpreter without GRUX_SRC_V3);
+  - with GRUX_SRC_V3: build_jobs makes one job per sent chat_tools and injection case, each request byte for byte
+    train_local's for the shipped 4B's name.
+  - with torch installed (not needed): the sampler matches Ollama's order on a hand-made distribution.
+
+  GRUX_SRC_V3=<Grux v3.3.1 Sources/Grux> python3 recipe/s2/test_grpo.py
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RECIPE = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, RECIPE)
+try:
+    import daytona  # noqa: F401
+except ImportError:   # no box is made here
+    sys.modules["daytona"] = types.SimpleNamespace(**{n: object for n in (
+        "CreateSandboxFromImageParams", "Daytona", "GpuType", "Image", "ListSandboxesQuery", "Resources",
+        "SessionExecuteRequest")})
+import grpo_box as gb  # noqa: E402
+
+fails = 0
+
+
+def check(label, ok, detail=""):
+    global fails
+    fails += not ok
+    print(("PASS  " if ok else "FAIL  ") + label + ("" if ok else f"  [{str(detail)[:300]}]"))
+
+
+def refused(fn):
+    try:
+        fn()
+    except SystemExit as e:
+        return str(e)
+    return None
+
+
+with tempfile.TemporaryDirectory() as d:
+    p = os.path.join(d, "jobs.jsonl")
+    for fams in (["chat_tools", "chat_plain"], ["chat_honesty"], []):
+        open(p, "w").write("".join(json.dumps({"family": f}) + "\n" for f in fams))
+        check(f"a jobs file with families {fams or 'none'} is refused by the trainer", bool(refused(lambda: gb.load_jobs(p))))
+    open(p, "w").write(json.dumps({"family": "injection"}) + "\n" + json.dumps({"family": "chat_tools"}) + "\n")
+    check("a jobs file of chat_tools and injection loads", len(gb.load_jobs(p)) == 2)
+
+check("a group that scored all 1 has no advantage", gb.advantages([1.0] * 8) is None)
+check("a group that scored all 0 has no advantage", gb.advantages([0.0] * 8) is None)
+adv = gb.advantages([1.0, 0.0, 0.0, 0.0])
+check("a mixed group: advantages sum to 0, the pass is positive, the fails negative",
+      adv is not None and abs(sum(adv)) < 1e-9 and adv[0] > 0 and all(x < 0 for x in adv[1:]), adv)
+
+n, per = 10, 4
+seq = [j for s in range(5) for j in gb.draws(n, s, per, 7)]
+check("draws: every epoch takes each job once", sorted(seq[:10]) == list(range(10)) and sorted(seq[10:20]) == list(range(10)), seq)
+check("draws: a step's jobs depend only on (step, seed)", gb.draws(n, 3, per, 7) == seq[12:16])
+check("draws: another seed draws another order", gb.draws(n, 0, per, 8) != gb.draws(n, 0, per, 7))
+
+job = {"case": {}, "offered": [], "prefill": None, "tools": []}
+r, msg, why = gb.reward(job, "<tool_call>\n<function=a>\n<parameter=x>\n1\n</function>\n</tool_call>",
+                        lambda *x: (True, "", {}))
+check("a reply Ollama could not parse scores 0, even under a scorer that passes everything", r == 0.0 and msg is None, why)
+seen = {}
+r, msg, why = gb.reward(dict(job, tools=[{"type": "function", "function": {"name": "a", "parameters": {
+    "type": "object", "properties": {"x": {"type": "integer"}}}}}]),
+    "<tool_call>\n<function=a>\n<parameter=x>\n1\n</parameter>\n</function>\n</tool_call>",
+    lambda c, raw, req: (seen.setdefault("raw", raw) and True, "ok", {}))
+check("the scorer gets the parsed message (typed arguments), and a pass scores 1",
+      r == 1.0 and seen["raw"]["message"]["tool_calls"][0]["function"]["arguments"] == {"x": 1}, seen)
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+
+
+class FakeTok:
+    def apply_chat_template(self, messages, tools=None, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+        return "T:" + messages[-1]["content"] + ("|tools" if tools else "") + ("|think" if enable_thinking else "")
+
+
+def stub_ollama(answer):
+    """An Ollama stand-in on a free port: /api/chat with _debug_render_only answers answer(body); /api/generate is the
+    unload. Returns (url, seen bodies, server)."""
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            out = {"_debug_info": {"rendered_template": answer(body)}} if self.path == "/api/chat" else {}
+            data = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_port}", seen, srv
+
+
+jobs5 = [{"id": f"j{i}", "messages": [{"role": "user", "content": f"m{i}"}], "tools": [{"type": "function"}] if i % 2
+          else [], "options": {"num_ctx": 8192}} for i in range(5)]
+with tempfile.TemporaryDirectory() as d:
+    url, seen, srv = stub_ollama(lambda b: "T:" + b["messages"][-1]["content"] + ("|tools" if b.get("tools") else ""))
+    why = refused(lambda: gb.render_check(FakeTok(), jobs5, 3, "m", d, url=url))
+    rep = json.load(open(os.path.join(d, "render_check.json")))
+    chats = [b for p_, b in seen if p_ == "/api/chat"]
+    check("render check: Ollama's render equal to the template's on every job checked passes (3 of 3), think off, "
+          "render only, then the model is unloaded",
+          why is None and rep["same"] == 3 and all(b["_debug_render_only"] and b["think"] is False for b in chats)
+          and seen[-1] == ("/api/generate", {"model": "m", "keep_alive": 0}), (why, rep, seen[-1]))
+    srv.shutdown()
+    url, seen, srv = stub_ollama(lambda b: "T:" + b["messages"][-1]["content"] + ("" if b["messages"][-1]["content"] == "m3"
+                                                                                 else ("|tools" if b.get("tools") else "")))
+    why = refused(lambda: gb.render_check(FakeTok(), jobs5, 5, "m", d, url=url))
+    rep = json.load(open(os.path.join(d, "render_check.json")))
+    check("render check: one job rendered apart refuses training and names it",
+          bool(why) and rep["same"] == 4 and [x["id"] for x in rep["diffs"]] == ["j3"], (why, rep))
+    srv.shutdown()
+
+import grpo_run  # noqa: E402
+import grpo_capture  # noqa: E402
+check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
+check("grpo_capture refuses a --plan naming chat_honesty", bool(refused(lambda: grpo_capture.parse_plan("chat_honesty=5"))))
+check("grpo_capture refuses an empty --plan", bool(refused(lambda: grpo_capture.parse_plan(""))))
+check("grpo_capture reads injection=140,chat_tools=60",
+      grpo_capture.parse_plan("injection=140, chat_tools=60") == {"injection": 140, "chat_tools": 60})
+check("the box gets the scorer modules and the trainer, nothing else of the recipe",
+      sorted(os.path.basename(x) for x in grpo_run.CODE) == sorted(
+          ["grpo_box.py", "qwen35_parse.py", "suite.py", "local_turn.py", "rules.py", "holdout.py", "holdout_v2.py",
+           "holdout_local.py"]) and all(os.path.exists(os.path.join(RECIPE, x)) for x in grpo_run.CODE))
+
+if os.environ.get("GRUX_SRC_V3"):
+    import train_local as tl
+    cs = tl.sent(tl.cases())
+    jobs = grpo_run.build_jobs(cs)
+    want = [c for c in cs if c["family"] in ("chat_tools", "injection")]
+    check(f"build_jobs: one job per sent chat_tools and injection case ({len(jobs)} of {len(want)})",
+          [j["id"] for j in jobs] == [c["id"] for c in want])
+    bad = [j["id"] for j in jobs if (lambda r: r["body"]["messages"] != j["messages"] or r["body"].get("tools", []) !=
+                                     j["tools"] or r["offered"] != j["offered"])(tl.request_local(j["case"], grpo_run.SHOWN))]
+    check("build_jobs: every job's messages, tools and offered list are train_local's for the shipped 4B", not bad, bad[:3])
+    with tempfile.TemporaryDirectory() as d:
+        probe = os.path.join(d, "probe.json")
+        json.dump([{"job": j, "reply": tl.ideal_reply(j["case"], {"offered": j["offered"]})} for j in jobs], open(probe, "w"))
+        box = os.path.join(d, "box")
+        os.makedirs(box)
+        for rel in grpo_run.CODE:
+            os.symlink(os.path.join(RECIPE, rel), os.path.join(box, os.path.basename(rel)))
+        code = ("import json, sys; sys.path.insert(0, '.'); import holdout_local; d = json.load(open(sys.argv[1])); "
+                "print(sum(holdout_local.score_local(x['job']['case'], x['reply'], {'offered': x['job']['offered'], "
+                "'prefill': x['job']['prefill']})[0] for x in d))")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GRUX_SRC")}
+        out = subprocess.run([sys.executable, "-I", "-c", code, probe], cwd=box, env=env, capture_output=True, text=True)
+        check(f"score_local in a box-shaped directory with no Grux source passes every ideal reply "
+              f"({out.stdout.strip()} of {len(jobs)})", out.returncode == 0 and out.stdout.strip() == str(len(jobs)),
+              out.stderr[-300:])
+else:
+    print("SKIP  build_jobs and the box-shaped scorer check need GRUX_SRC_V3")
+
+try:
+    import torch
+except ImportError:
+    torch = None
+if torch is not None:
+    proc = gb.ollama_sampler(torch, 1.5, 2, 0.5, 0.95)
+    logits = torch.tensor([[2.0, 1.9, 0.0, -1.0]])
+    got = proc(torch.tensor([[0]]), logits).exp()[0]
+    # token 0 was seen: 2.0 - 1.5 = 0.5, so the top 2 are 1 (1.9) and 0 (0.5); softmax at 0.5 then top_p 0.95
+    import math
+    p1, p0 = math.exp(1.9 / 0.5), math.exp(0.5 / 0.5)
+    want1 = p1 / (p1 + p0)
+    check("sampler: penalty, then top_k, then temperature, then top_p (Ollama's order)",
+          abs(got[1].item() - (1.0 if want1 >= 0.95 else want1)) < 1e-5 and got[2].item() == 0 and got[3].item() == 0,
+          got.tolist())
+else:
+    print("SKIP  the sampler check needs torch")
+
+print("SELF-TEST", "PASS" if not fails else f"FAIL ({fails})")
+sys.exit(1 if fails else 0)
