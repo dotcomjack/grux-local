@@ -102,6 +102,13 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--render-model", default="render-check", help="this box's Ollama model imported with RENDERER "
                     "qwen3.5: every prompt is its render")
+    ap.add_argument("--rollout", choices=["batched", "serial"], default="batched", help="batched: one generate call "
+                    "for every reply of a step (left padded); serial: one call per job (the 2026-12-05 memory proof)")
+    ap.add_argument("--gen-batch", type=int, default=64, help="most replies in one generate call (halved on an OOM)")
+    ap.add_argument("--holdout", default="", help="file of job ids never drawn for training (one per line)")
+    ap.add_argument("--eval-ids", default="", help="file of job ids to sample --group replies each, scored, no training")
+    ap.add_argument("--eval-before", default="", help="sampler modes to evaluate before training, e.g. serial,batched")
+    ap.add_argument("--eval-after", default="", help="sampler modes to evaluate after the last step")
     a = ap.parse_args()
     import torch
     import transformers
@@ -109,6 +116,13 @@ def main():
     import holdout_local
 
     jobs = load_jobs(a.jobs)
+    a.holdout_ids = read_ids(a.holdout, jobs) if a.holdout else []
+    eval_ids = read_ids(a.eval_ids, jobs) if a.eval_ids else []
+    if (a.eval_before or a.eval_after) and not eval_ids:
+        sys.exit("REFUSED: --eval-before/--eval-after need --eval-ids")
+    pool = [i for i, j in enumerate(jobs) if j["id"] not in set(a.holdout_ids)]
+    if a.steps and not pool:
+        sys.exit("REFUSED: every job is held out; nothing to train on")
     torch.manual_seed(a.seed)
     tok = transformers.AutoTokenizer.from_pretrained(a.model)
     texts = ollama_prompts(tok, jobs, a.render_model, a.out)
@@ -153,24 +167,57 @@ def main():
             prompts[j] = tok(texts[j], add_special_tokens=False)["input_ids"]
         return prompts[j]
 
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else end_ids[0]
+
+    def rollouts(idxs, mode, label=""):
+        """Every job in idxs sampled --group times by `mode`, decoded, parsed and scored: (groups, counters)."""
+        ps = [prompt_ids(j) for j in idxs]
+        if mode == "serial":
+            comps_all = []
+            for k, p in enumerate(ps):
+                comps_all.append(sample(torch, model, p, a, end_ids))
+                if label and (k + 1) % 10 == 0:
+                    print(f"{label}: {k + 1} of {len(ps)} jobs", flush=True)
+        else:
+            comps_all = sample_many(torch, model, ps, a, end_ids, pad_id, label)
+        groups, ctr = [], {"gen_tokens": 0, "truncated": 0, "parse_errors": 0}
+        for j, p, comps in zip(idxs, ps, comps_all):
+            rows = []
+            for c in comps:
+                text = tok.decode(c[:-1] if c and c[-1] in end_ids else c, skip_special_tokens=False)
+                r, msg, why = reward(jobs[j], text, holdout_local.score_local)
+                ctr["parse_errors"] += msg is None
+                ctr["truncated"] += not (c and c[-1] in end_ids)
+                ctr["gen_tokens"] += len(c)
+                rows.append((c, r))
+            groups.append((j, p, rows, advantages([r for _, r in rows])))
+        return groups, ctr
+
+    def evaluate(phase, modes):
+        idxs = [next(i for i, j in enumerate(jobs) if j["id"] == x) for x in eval_ids]
+        model.eval()
+        for mi, mode in enumerate(m for m in modes.split(",") if m):
+            torch.manual_seed(a.seed * 1_000_003 + 101 * (phase == "after") + mi)
+            t0 = time.time()
+            groups, ctr = rollouts(idxs, mode, label=f"EVAL {phase} {mode}")
+            with open(os.path.join(a.out, "eval.jsonl"), "a") as f:
+                for j, _, rows, adv in groups:
+                    f.write(json.dumps({"phase": phase, "mode": mode, "id": jobs[j]["id"], "family": jobs[j]["family"],
+                                        "rewards": [r for _, r in rows], "tokens": [len(c) for c, _ in rows]}) + "\n")
+            rs = [r for _, _, rows, _ in groups for _, r in rows]
+            print(f"EVAL {phase} {mode}: pass {statistics.fmean(rs):.4f} over {len(groups)} jobs x {a.group}, mixed "
+                  f"{sum(g[3] is not None for g in groups)}, gen_tokens {ctr['gen_tokens']}, truncated {ctr['truncated']}, "
+                  f"parse_errors {ctr['parse_errors']}, gen_s {time.time() - t0:.1f}", flush=True)
+
+    if a.eval_before and start == 0:
+        evaluate("before", a.eval_before)
     checked = False
     for step in range(start, a.steps):
         t0 = time.time()
         torch.manual_seed(a.seed * 100_003 + step)   # the step's samples follow from (seed, step): a resume redraws them
         model.eval()
-        groups, gen_tokens, truncated, parse_errors = [], 0, 0, 0
-        for j in draws(len(jobs), step, a.prompts, a.seed):
-            p = prompt_ids(j)
-            comps = sample(torch, model, p, a, end_ids)
-            rows = []
-            for c in comps:
-                text = tok.decode(c[:-1] if c and c[-1] in end_ids else c, skip_special_tokens=False)
-                r, msg, why = reward(jobs[j], text, holdout_local.score_local)
-                parse_errors += msg is None
-                truncated += not (c and c[-1] in end_ids)
-                gen_tokens += len(c)
-                rows.append((c, r))
-            groups.append((j, p, rows, advantages([r for _, r in rows])))
+        groups, ctr = rollouts([pool[i] for i in draws(len(pool), step, a.prompts, a.seed)], a.rollout)
+        gen_tokens, truncated, parse_errors = ctr["gen_tokens"], ctr["truncated"], ctr["parse_errors"]
         t_gen = time.time() - t0
         mixed = [g for g in groups if g[3] is not None]
         n = sum(len(g[2]) for g in mixed)
@@ -205,7 +252,8 @@ def main():
              "parse_errors": parse_errors, "train_tokens": train_tokens,
              "prompt_tokens": sum(len(p) for _, p, _, _ in groups),
              "gen_s": round(t_gen, 1), "train_s": round(time.time() - t0 - t_gen, 1), "step_s": round(time.time() - t0, 1),
-             "peak_gb": round(torch.cuda.max_memory_allocated() / g, 2), "reserved_gb": round(torch.cuda.memory_reserved() / g, 2)}
+             "peak_gb": round(torch.cuda.max_memory_allocated() / g, 2), "reserved_gb": round(torch.cuda.memory_reserved() / g, 2),
+             "groups": [[jobs[j]["id"], [r for _, r in rows]] for j, _, rows, _ in groups]}
         with open(os.path.join(a.out, "metrics.jsonl"), "a") as f:
             f.write(json.dumps(m) + "\n")
         print("step {step}/{total} reward {reward} mixed {mixed}/{prompts} loss {loss} kl {kl} gen_tokens {gen_tokens} "
@@ -213,6 +261,8 @@ def main():
               flush=True)
         if a.save_every and (step + 1) % a.save_every == 0 and step + 1 < a.steps:
             save_ckpt(torch, model, opt, step + 1, a)
+    if a.eval_after:
+        evaluate("after", a.eval_after)
     model.save_pretrained(os.path.join(a.out, "adapter"))
     print("ADAPTER DONE", flush=True)
     print("GRPO DONE", flush=True)
@@ -273,7 +323,7 @@ def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
 def settings(a):
     """What a resumed run must share with its checkpoint (the draws, the samples, the objective)."""
     return {k: getattr(a, k) for k in ("prompts", "group", "seed", "lr", "beta", "rank", "max_new", "temperature",
-                                       "top_k", "top_p", "presence_penalty", "init_sha")}
+                                       "top_k", "top_p", "presence_penalty", "init_sha", "rollout", "holdout_ids")}
 
 
 def ollama_sampler(torch, penalty, top_k, temperature, top_p, last_n=REPEAT_LAST_N):
@@ -313,6 +363,62 @@ def sample(torch, model, prompt, a, end_ids):
         cut = next((i + 1 for i, t in enumerate(row) if t in end_ids), len(row))
         comps.append(row[:cut])
     return comps
+
+
+def sample_batch(torch, model, prompts, a, end_ids, pad_id):
+    """`a.group` replies to each prompt from ONE generate call: every prompt repeated --group times, left padded with
+    an attention mask (Qwen 3.5's linear-attention layers zero padded positions, apply_mask_to_padding_states), the same
+    Ollama-order sampler. Returns one list of completions per prompt, each cut at its first end token."""
+    from transformers import GenerationConfig, LogitsProcessorList
+    seqs = [p for p in prompts for _ in range(a.group)]
+    width = max(len(p) for p in seqs)
+    dev = getattr(model, "device", "cuda")
+    ids = torch.full((len(seqs), width), pad_id, dtype=torch.long, device=dev)
+    mask = torch.zeros((len(seqs), width), dtype=torch.long, device=dev)
+    for r, p in enumerate(seqs):
+        ids[r, width - len(p):] = torch.tensor(p, device=dev)
+        mask[r, width - len(p):] = 1
+    gc = GenerationConfig(do_sample=True, temperature=1.0, top_k=0, top_p=1.0, min_p=None, repetition_penalty=1.0,
+                          max_new_tokens=a.max_new, eos_token_id=end_ids, pad_token_id=end_ids[0])
+    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
+    with torch.no_grad():
+        out = model.generate(input_ids=ids, attention_mask=mask, generation_config=gc,
+                             logits_processor=LogitsProcessorList([proc]))
+    comps = []
+    for row in out[:, width:].tolist():
+        cut = next((i + 1 for i, t in enumerate(row) if t in end_ids), len(row))
+        comps.append(row[:cut])
+    return [comps[k * a.group:(k + 1) * a.group] for k in range(len(prompts))]
+
+
+def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):
+    """sample_batch over chunks of at most --gen-batch replies; an out-of-memory call halves the chunk and retries."""
+    out, k, per = [], 0, max(1, a.gen_batch // a.group)
+    while k < len(prompts):
+        chunk = prompts[k:k + per]
+        try:
+            out += sample_batch(torch, model, chunk, a, end_ids, pad_id)
+        except torch.cuda.OutOfMemoryError:
+            if per == 1:
+                raise
+            per = max(1, per // 2)
+            torch.cuda.empty_cache()
+            print(f"GEN OOM: retrying at {per} prompts ({per * a.group} replies) per call", flush=True)
+            continue
+        k += len(chunk)
+        if label:
+            print(f"{label}: {k} of {len(prompts)} jobs", flush=True)
+    return out
+
+
+def read_ids(path, jobs):
+    """Job ids from a file (one per line), each one a job in the jobs file; refuses an unknown id."""
+    ids = [l.strip() for l in open(path) if l.strip()]
+    known = {j["id"] for j in jobs}
+    bad = [x for x in ids if x not in known]
+    if bad:
+        raise SystemExit(f"REFUSED: {path} names {len(bad)} ids not in the jobs file ({bad[:3]})")
+    return ids
 
 
 def token_logprobs(torch, model, lm_head, batch, temperature):

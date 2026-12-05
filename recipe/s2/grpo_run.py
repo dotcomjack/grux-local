@@ -81,7 +81,8 @@ def sha(path):
     return h.hexdigest()
 
 
-TRAIN_SETTINGS = ("model", "prompts", "group", "lr", "beta", "rank", "max_new", "seed", "families", "save_every")
+TRAIN_SETTINGS = ("model", "prompts", "group", "lr", "beta", "rank", "max_new", "seed", "families", "save_every",
+                  "rollout", "holdout_sha")
 STALL_S = 20 * 60   # the trainer's log has not changed for this long: it is hung, not slow
 
 
@@ -89,7 +90,11 @@ def box_args(a, resume):
     return (f"--model /workspace/base --init-adapter /workspace/init/adapter --init-sha {a.init_adapter_sha} "
             f"--jobs jobs.jsonl --out out "
             f"--steps {a.steps} --prompts {a.prompts} --group {a.group} --lr {a.lr} --beta {a.beta} --rank {a.rank} "
-            f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed}" + (" --resume resume/ckpt" if resume else ""))
+            f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed} --rollout {a.rollout} "
+            f"--gen-batch {a.gen_batch}"
+            + (" --holdout holdout.txt" if a.holdout else "") + (" --eval-ids eval-ids.txt" if a.eval_ids else "")
+            + (f" --eval-before {a.eval_before}" if a.eval_before else "")
+            + (f" --eval-after {a.eval_after}" if a.eval_after else "") + (" --resume resume/ckpt" if resume else ""))
 
 
 def run_conflict(old, a):
@@ -172,6 +177,9 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 return "cap", cost()
             box.put(os.path.join(run_dir, "jobs.jsonl"), "/workspace/jobs.jsonl")
             box.put(a.init_adapter, "/workspace/init/adapter.tar")
+            for name, path in (("holdout.txt", a.holdout), ("eval-ids.txt", a.eval_ids)):
+                if path:
+                    box.put(path, "/workspace/" + name)
             for rel in CODE:
                 box.put(os.path.join(os.path.dirname(HERE), rel), "/workspace/" + os.path.basename(rel))
             code, _ = box.run_long("base", "python -c \"from huggingface_hub import snapshot_download as s; "
@@ -237,7 +245,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                     "stopping the trainer", run_dir)
                 box.sh("pkill -f grpo_box.py", timeout=60)
                 time.sleep(5)
-            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json"], log_name)
+            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json", "out/eval.jsonl"], log_name)
             ok = bool(done) and done[-1] == "EXIT=0" and "GRPO DONE" in tail
             if ok:
                 box.sh("cd /workspace/out && tar cf /workspace/adapter.tar adapter", timeout=600)
@@ -271,6 +279,12 @@ def main():
     ap.add_argument("--max-new", type=int, default=512)
     ap.add_argument("--save-every", type=int, default=2, help="checkpoint every N steps: a reclaimed box resumes there")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--rollout", choices=["batched", "serial"], default="batched")
+    ap.add_argument("--gen-batch", type=int, default=64)
+    ap.add_argument("--holdout", default="", help="job ids (one per line) never drawn for training")
+    ap.add_argument("--eval-ids", default="", help="job ids (one per line) sampled and scored before/after training")
+    ap.add_argument("--eval-before", default="", help="sampler modes evaluated before training (serial,batched)")
+    ap.add_argument("--eval-after", default="", help="sampler modes evaluated after training")
     ap.add_argument("--prompt-tokens-from", default="", help="an eval_run train_local run of the same requests: each "
                     "job carries Ollama's own prompt token count from it, checked against the trainer's tokenizer")
     ap.add_argument("--gpu", default="H200")
@@ -297,6 +311,10 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
     a.init_adapter = os.path.abspath(a.init_adapter)
     a.init_adapter_sha = sha(a.init_adapter)
+    for k in ("holdout", "eval_ids"):
+        if getattr(a, k):
+            setattr(a, k, os.path.abspath(getattr(a, k)))
+    a.holdout_sha = sha(a.holdout) if a.holdout else None
     jobs_path = os.path.join(run_dir, "jobs.jsonl")
     man_path = os.path.join(run_dir, "manifest.json")
     old = json.load(open(man_path)) if os.path.exists(man_path) else None

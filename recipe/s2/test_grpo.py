@@ -159,11 +159,25 @@ with tempfile.TemporaryDirectory() as d:
           "no Ollama prompt token count" in (why or "") and not seen, (why, seen))
     srv.shutdown()
 
+with tempfile.TemporaryDirectory() as d:
+    f = os.path.join(d, "ids.txt")
+    open(f, "w").write("a\nb\n\n")
+    jobs_ab = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    check("read_ids reads one id per line, blank lines skipped", gb.read_ids(f, jobs_ab) == ["a", "b"])
+    open(f, "w").write("a\nzz\n")
+    check("read_ids refuses an id the jobs file does not hold",
+          "not in the jobs file" in (refused(lambda: gb.read_ids(f, jobs_ab)) or ""))
+src_box = open(os.path.join(HERE, "grpo_box.py"), encoding="utf-8").read()
+check("training draws only from the jobs not held out",
+      'pool = [i for i, j in enumerate(jobs) if j["id"] not in set(a.holdout_ids)]' in src_box
+      and "rollouts([pool[i] for i in draws(len(pool), step, a.prompts, a.seed)], a.rollout)" in src_box)
+
 import grpo_run  # noqa: E402
 import grpo_capture  # noqa: E402
 check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
 base = {k: v for k, v in zip(grpo_run.TRAIN_SETTINGS, ["Qwen/Qwen3.5-4B", 8, 8, 2e-5, 0.04, 16, 512, 7,
-                                                        "chat_tools,injection", 2])}
+                                                        "chat_tools,injection", 2, "batched", None])}
+check("TRAIN_SETTINGS and the test's values line up", len(base) == len(grpo_run.TRAIN_SETTINGS) == 12, base)
 old = dict(base, init_adapter_sha="a" * 64, steps=6, cap=13)
 now = types.SimpleNamespace(**dict(base, init_adapter_sha="a" * 64, steps=200, cap=90))
 check("run_conflict: a relaunch with more steps and a bigger cap resumes", grpo_run.run_conflict(old, now) is None)
@@ -173,7 +187,8 @@ check("run_conflict: another start adapter is refused (a checkpoint never resume
                           or ""))
 check("run_conflict: another lr, group or family set is refused",
       all(grpo_run.run_conflict(old, types.SimpleNamespace(**dict(vars(now), **{k: v}))) for k, v in
-          (("lr", 1e-4), ("group", 4), ("families", "injection"))))
+          (("lr", 1e-4), ("group", 4), ("families", "injection"), ("rollout", "serial"),
+           ("holdout_sha", "c" * 64))))
 with tempfile.TemporaryDirectory() as d:
     mp, np_ = os.path.join(d, "m.jsonl"), os.path.join(d, "n.jsonl")
     open(mp, "w").write("".join(json.dumps({"step": k, "box": 1}) + "\n" for k in (1, 2, 3)))
@@ -281,6 +296,40 @@ if torch is not None:
     check("sampler: penalty, then top_k, then temperature, then top_p (Ollama's order)",
           abs(got[1].item() - (1.0 if want1 >= 0.95 else want1)) < 1e-5 and got[2].item() == 0 and got[3].item() == 0,
           got.tolist())
+    sys.modules.setdefault("transformers", types.SimpleNamespace(GenerationConfig=lambda **k: k,
+                                                                 LogitsProcessorList=list))
+    END, PAD = 90, 91
+
+    class FakeGen:
+        """generate(): appends, per row, the row's first real token + 1, then END. Records what it was given; raises
+        OOM above `oom_above` rows."""
+        device = "cpu"
+
+        def __init__(self, oom_above=10 ** 9):
+            self.calls, self.oom_above = [], oom_above
+
+        def generate(self, input_ids, attention_mask, generation_config, logits_processor):
+            if input_ids.shape[0] > self.oom_above:
+                raise torch.cuda.OutOfMemoryError("fake")
+            self.calls.append((input_ids.clone(), attention_mask.clone()))
+            first = torch.stack([row[m.bool()][0] for row, m in zip(input_ids, attention_mask)])
+            tail = torch.stack([first + 1, torch.full_like(first, END)], 1)
+            return torch.cat([input_ids, tail], 1)
+    a5 = types.SimpleNamespace(group=3, max_new=4, presence_penalty=1.5, top_k=20, temperature=0.5, top_p=0.95,
+                               gen_batch=6)
+    fg = FakeGen()
+    got = gb.sample_batch(torch, fg, [[1, 2, 3], [5]], a5, [END], PAD)
+    ids, mask = fg.calls[0]
+    check("batched rollouts: one generate call, every prompt x group, left padded with a mask over the real tokens",
+          len(fg.calls) == 1 and tuple(ids.shape) == (6, 3) and ids[3].tolist() == [PAD, PAD, 5]
+          and mask[3].tolist() == [0, 0, 1] and mask[0].tolist() == [1, 1, 1], (ids.tolist(), mask.tolist()))
+    check("batched rollouts: completions come back per prompt, cut after the end token",
+          got == [[[2, END]] * 3, [[6, END]] * 3], got)
+    fg = FakeGen(oom_above=3)
+    got = gb.sample_many(torch, fg, [[1], [2], [3], [4]], a5, [END], PAD)
+    check("an out-of-memory generate call halves the chunk and retries; nothing is lost or reordered",
+          [c[0] for c in got] == [[2, END], [3, END], [4, END], [5, END]] and all(c[0].shape[0] <= 3 for c in fg.calls),
+          [tuple(x[0].shape) for x in fg.calls])
 else:
     print("SKIP  the sampler check needs torch")
 
