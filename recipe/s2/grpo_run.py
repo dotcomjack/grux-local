@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -161,6 +162,18 @@ def merge_metrics(path, new_path, key=lambda r: r["step"]):
     os.replace(path + ".tmp", path)
 
 
+def code_provenance(shas):
+    """{head, dirty, files, files_sha}: git HEAD, the uploaded files with uncommitted changes, each file's sha256, and
+    one sha over all of them, so a run proves which code it ran."""
+    import hashlib
+    recipe = os.path.dirname(HERE)
+    git = lambda *x: subprocess.run(["git", "-C", recipe, *x], capture_output=True, text=True).stdout.strip()
+    dirty = [rel for rel in shas if git("status", "--porcelain", "--", rel)]
+    allsha = hashlib.sha256("".join(f"{k}:{v}\n" for k, v in sorted(shas.items())).encode()).hexdigest()[:16]
+    return {"head": git("rev-parse", "--short", "HEAD") or "unknown", "dirty": dirty, "files": shas,
+            "files_sha": allsha}
+
+
 def spent_so_far(run_dir):
     p = os.path.join(run_dir, "spent.json")
     return float(json.load(open(p))["spent"]) if os.path.exists(p) else 0.0
@@ -218,8 +231,15 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             for name, path in (("holdout.txt", a.holdout), ("eval-ids.txt", a.eval_ids)):
                 if path:
                     box.put(path, "/workspace/" + name)
+            shas = {}
             for rel in CODE:
-                box.put(os.path.join(os.path.dirname(HERE), rel), "/workspace/" + os.path.basename(rel))
+                path = os.path.join(os.path.dirname(HERE), rel)
+                shas[rel] = sha(path)   # what this box runs, whatever the commit says
+                box.put(path, "/workspace/" + os.path.basename(rel))
+            prov = code_provenance(shas)
+            log(f"code uploaded: HEAD {prov['head']}, {'DIRTY ' + str(prov['dirty']) if prov['dirty'] else 'clean'}, "
+                f"files sha256 {prov['files_sha']}", run_dir)
+            json.dump(prov, open(os.path.join(run_dir, f"code-{log_name['grpo.log'].split('.')[1]}.json"), "w"), indent=1)
             code, _ = box.run_long("base", "python -c \"from huggingface_hub import snapshot_download as s; "
                                    f"s('{a.model}', local_dir='/workspace/base')\" && tar xf init/adapter.tar -C init",
                                    max_s=1800, poll_s=15)

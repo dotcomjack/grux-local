@@ -163,7 +163,9 @@ def main():
         open(os.path.join(a.out, "metrics.jsonl"), "w").writelines(rows)
     if ckpt and os.path.exists(os.path.join(ckpt, "eval.jsonl")):   # the "before" eval of the box that started the run
         __import__("shutil").copy(os.path.join(ckpt, "eval.jsonl"), os.path.join(a.out, "eval.jsonl"))
-    print(f"transformers {transformers.__version__}, torch {torch.__version__}", flush=True)
+    import tokenizers
+    print(f"transformers {transformers.__version__}, torch {torch.__version__}, tokenizers {tokenizers.__version__}",
+          flush=True)
     prompts = {}
 
     def prompt_ids(j):

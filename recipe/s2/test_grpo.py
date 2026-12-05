@@ -183,6 +183,12 @@ check("GRPO boxes boot the library versions the parity runs measured (transforme
 check("grpo_run's box boots the pinned BOOT, never the bare one",
       'box.run_long("boot", pinned_boot(BOOT)' in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read()
       and 'box.run_long("boot", BOOT' not in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read())
+prov = grpo_run.code_provenance({rel: grpo_run.sha(os.path.join(RECIPE, rel)) for rel in grpo_run.CODE})
+check("code provenance names git HEAD, every uploaded file's sha256 and which of them are uncommitted",
+      len(prov["head"]) >= 7 and set(prov["files"]) == set(grpo_run.CODE) and isinstance(prov["dirty"], list)
+      and prov == grpo_run.code_provenance(prov["files"]), prov["head"])
+check("the box logs that provenance at upload", "code_provenance(shas)" in open(os.path.join(HERE, "grpo_run.py"),
+                                                                              encoding="utf-8").read())
 check("pinned_boot refuses a BOOT it cannot pin", "update grpo_run.PINS" in (refused(lambda: grpo_run.pinned_boot("x")) or ""))
 check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
 base = {k: v for k, v in zip(grpo_run.TRAIN_SETTINGS, ["Qwen/Qwen3.5-4B", 8, 8, 2e-5, 0.04, 16, 512, 7,

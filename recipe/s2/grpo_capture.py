@@ -190,6 +190,14 @@ def run_box(a, run_dir, jobs, rid, price_h, t_enter):
             return "import failed"
         client = box.ollama()
         version = client.get("/api/version").get("version")
+        try:   # what Ollama actually holds, not the flag that was passed
+            details = client.post("/api/show", {"model": TAG}, timeout=60).get("details") or {}
+            log(f"{TAG} as Ollama holds it: quantization {details.get('quantization_level')}, format "
+                f"{details.get('format')}", run_dir)
+            json.dump(dict(json.load(open(os.path.join(run_dir, "import.json"))), shown=details),
+                      open(os.path.join(run_dir, "import.json"), "w"))
+        except Exception as e:
+            log(f"/api/show failed: {type(e).__name__}", run_dir)
         w0 = time.time()
         client.post("/api/chat", {"model": TAG, "stream": False, "think": False, "options": {"num_predict": 4},
                                   "messages": [{"role": "user", "content": "hi"}]}, timeout=1800)
