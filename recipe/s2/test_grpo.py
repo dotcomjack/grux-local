@@ -124,8 +124,8 @@ jobs5 = [{"id": f"j{i}", "messages": [{"role": "user", "content": f"m{i}"}], "to
 ollama_text = lambda b: "O:" + b["messages"][-1]["content"] + ("|tools" if b.get("tools") else "")   # not the template's
 with tempfile.TemporaryDirectory() as d:
     url, seen, srv = stub_ollama(ollama_text)
-    jobs = [dict(j, prompt_tokens=len(ollama_text(dict(j, tools=j["tools"])))) if k in (1, 2) else j
-            for k, j in enumerate(jobs5)]
+    jobs5 = [dict(j, prompt_tokens=len(ollama_text(j))) for j in jobs5]
+    jobs = jobs5
     got, why = None, None
     try:
         got = gb.ollama_prompts(FakeTok(), jobs, "m", d, url=url)
@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory() as d:
     check("prompts are Ollama's own render of every job (not the template's), asked think off and render only, with no "
           "options, then the model is unloaded; token counts checked where a job carries Ollama's",
           why is None and got == [ollama_text(j) for j in jobs5] and rep["rendered"] == 5 and rep["template_same"] == 0
-          and rep["token_counts_checked"] == 2 and rep["token_counts_differ"] == 0
+          and rep["token_counts_checked"] == 5 and rep["token_counts_differ"] == 0
           and all(b["_debug_render_only"] and b["think"] is False and "options" not in b for b in chats)
           and seen[-1] == ("/api/generate", {"model": "m", "keep_alive": 0}), (why, rep, seen[-1]))
     srv.shutdown()
@@ -151,6 +151,12 @@ with tempfile.TemporaryDirectory() as d:
     why = refused(lambda: gb.ollama_prompts(FakeTok(), jobs5, "m", d, url=url))
     rep = json.load(open(os.path.join(d, "render_check.json")))
     check("a job Ollama gives no render refuses training and is named", bool(why) and rep["empty"] == ["j2"], (why, rep))
+    srv.shutdown()
+    url, seen, srv = stub_ollama(ollama_text)
+    why = refused(lambda: gb.ollama_prompts(FakeTok(), [dict(jobs5[0])] + [{k: v for k, v in jobs5[1].items()
+                                                                            if k != "prompt_tokens"}], "m", d, url=url))
+    check("a job with no Ollama token count refuses training before any render (a check of 0 jobs is no check)",
+          "no Ollama prompt token count" in (why or "") and not seen, (why, seen))
     srv.shutdown()
 
 import grpo_run  # noqa: E402
@@ -188,6 +194,10 @@ with tempfile.TemporaryDirectory() as d:
     open(tar, "wb").write(b"x")
     open(os.path.join(d, "jobs.jsonl"), "w").write(json.dumps({"family": "chat_tools"}) + "\n")
     sys.argv = ["grpo_run.py", "--run", d, "--init-adapter", tar, "--steps", "6", "--cap", "1", "--families", "injection"]
+    why = refused(grpo_run.main)
+    check("a jobs file whose jobs carry no Ollama token count is refused before any box",
+          "carry no Ollama prompt token count" in (why or ""), why)
+    open(os.path.join(d, "jobs.jsonl"), "w").write(json.dumps({"family": "chat_tools", "prompt_tokens": 5}) + "\n")
     why = refused(grpo_run.main)
     check("a jobs file left by an early stop with other families is refused, manifest or not",
           "holds ['chat_tools'] jobs" in (why or ""), why)

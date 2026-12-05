@@ -229,8 +229,8 @@ def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
     rollouts are generated from. The chat template is NOT that text: Ollama writes each tool with Go's json.Marshal
     (struct field order, <, > and & escaped) plus spaces (model/renderers/qwen35.go, json.go), the template with Python's
     json.dumps of the request's own key order (measured 2026-12-05: 19 of 50 jobs the same, every difference the tool
-    JSON). Refuses to train when a job gets no render, or when a job that carries Ollama's own prompt token count
-    (prompt_tokens, from a sampling run of the same request) tokenizes to another count here. The model is unloaded
+    JSON). Refuses to train unless every job carries Ollama's own prompt token count (prompt_tokens, from a sampling
+    run of the same request), and when a job gets no render or tokenizes to another count here. The model is unloaded
     after, so it holds no GPU memory during training."""
     import urllib.request
 
@@ -238,6 +238,10 @@ def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
         r = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(r, timeout=600) as resp:
             return json.loads(resp.read().decode() or "{}")
+    uncounted = [j["id"] for j in jobs if j.get("prompt_tokens") is None]
+    if uncounted:   # a check of 0 jobs is no check
+        raise SystemExit(f"REFUSED: {len(uncounted)} jobs carry no Ollama prompt token count ({uncounted[:3]}); "
+                         "build the jobs with grpo_run --prompt-tokens-from")
     prompts, empty, counted, count_diffs, template_same = [], [], 0, [], 0
     for j in jobs:
         body = {"model": model, "messages": j["messages"], "think": False, "stream": False, "_debug_render_only": True}
@@ -248,11 +252,10 @@ def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
         if not text:
             empty.append(j["id"])
         template_same += text == render(tok, j)
-        if j.get("prompt_tokens") is not None:
-            counted += 1
-            n = len(tok(text, add_special_tokens=False)["input_ids"])
-            if n != j["prompt_tokens"]:
-                count_diffs.append({"id": j["id"], "ollama": j["prompt_tokens"], "here": n})
+        counted += 1
+        n = len(tok(text, add_special_tokens=False)["input_ids"])
+        if n != j["prompt_tokens"]:
+            count_diffs.append({"id": j["id"], "ollama": j["prompt_tokens"], "here": n})
         prompts.append(text)
     post("/api/generate", {"model": model, "keep_alive": 0})
     os.makedirs(out, exist_ok=True)

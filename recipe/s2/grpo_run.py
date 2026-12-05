@@ -311,6 +311,10 @@ def main():
                 f.write(json.dumps(j, ensure_ascii=False) + "\n")
     if old and old.get("jobs_sha") != sha(jobs_path):
         sys.exit(f"REFUSED: {jobs_path} is not the file this run started with")
+    lacking = sum(json.loads(l).get("prompt_tokens") is None for l in open(jobs_path) if l.strip())
+    if lacking:   # the box's token-count guard must check every job, never 0 of 0
+        sys.exit(f"REFUSED: {lacking} jobs in {jobs_path} carry no Ollama prompt token count: start a new run dir "
+                 "with --prompt-tokens-from <an eval_run train_local run of the same requests>")
     held = jobs_families(jobs_path)   # every launch: a jobs file left by a first launch that stopped early included
     if held != set(families):
         sys.exit(f"REFUSED: {jobs_path} holds {sorted(held)} jobs, --families says {list(families)}")
