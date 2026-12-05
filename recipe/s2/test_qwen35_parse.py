@@ -111,12 +111,17 @@ try:
     check("a character entity past U+10FFFF raises ParseError, not ValueError", False, "no error")
 except q.ParseError:
     check("a character entity past U+10FFFF raises ParseError, not ValueError", True)
-v = q.parse('<tool_call>\n<function name="&#xD800;&#1;">\n</function>\n</tool_call>')
-check("a surrogate reference reads as U+FFFD and a control-character reference is allowed, as Go's decoder does",
-      v["tool_calls"][0]["function"]["name"] == "\ufffd\x01", v)
-v = q.parse("<tool_call>\n<function=f>\n<parameter=v>\n<caf\u00e9=1>\n</parameter>\n</function>\n</tool_call>")
-check("RE2's \\w is ASCII: <caf\u00e9=1> in a value stays as written",
-      v["tool_calls"][0]["function"]["arguments"] == {"v": "<caf\u00e9=1>"}, v)
+v = q.parse('<tool_call>\n<function name="&#xD800;">\n</function>\n</tool_call>')
+check("a surrogate reference reads as U+FFFD (Go's string(rune(n)))", v["tool_calls"][0]["function"]["name"] == "\ufffd", v)
+for ref in ("&#1;", "&#0;", "&#xFFFE;"):
+    try:
+        q.parse(f'<tool_call>\n<function name="{ref}">\n</function>\n</tool_call>')
+        check(f"a reference to an illegal character ({ref}) raises, as Go's range check does", False, "no error")
+    except q.ParseError:
+        check(f"a reference to an illegal character ({ref}) raises, as Go's range check does", True)
+v = q.parse('<tool_call>\n<function name="a&#xD;b">\n<parameter=v>\nx\r\ny\n</parameter>\n</function>\n</tool_call>')
+check("a raw \\r\\n in a value becomes \\n; a reference &#xD; (reachable only in a literal name attribute) stays \\r",
+      v["tool_calls"][0]["function"]["name"] == "a\rb" and v["tool_calls"][0]["function"]["arguments"] == {"v": "x\ny"}, v)
 check("text after the root's end is never read (an illegal character there is no error)",
       q.parse("<tool_call>\n<function=f>\n</function>\x01\n</tool_call>")["tool_calls"][0]["function"]["name"] == "f")
 check("same_message ignores call ids", q.same_message(

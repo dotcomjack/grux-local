@@ -123,11 +123,19 @@ def _unescape(s):
             n = int(e[2:], 16) if e[1] in "xX" else int(e[1:])
             if n > 0x10FFFF:   # Go: n <= unicode.MaxRune or "invalid character entity"
                 raise ParseError(f"invalid character entity &{e};")
-            return "\ufffd" if 0xD800 <= n <= 0xDFFF else chr(n)   # string(rune(n)); no range check on a reference
+            c = "\ufffd" if 0xD800 <= n <= 0xDFFF else chr(n)   # string(rune(n))
+            if not _legal_xml_char(c):   # text() range-checks every rune of its result, references included
+                raise ParseError(f"illegal character code U+{n:04X}")
+            return c
         return {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}[e]
     if "&" in _ENTITY.sub("", s):
         raise ParseError("invalid character entity")
     return _ENTITY.sub(one, s)
+
+
+def _newlines(raw):
+    """text() rewrites a raw \r\n or \r to \n before references are decoded (a decoded &#xD; stays \r)."""
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
 _ELEM = re.compile(r'<(/?)(function|parameter)(?:[\t\n\f\r ]+name="([^"]*)")?>')
@@ -160,15 +168,15 @@ def unmarshal_function(xml):
                 root_seen = True
                 if tag != "function":
                     raise ParseError(f"expected element type <function> but have <{tag}>")
-                name = _unescape(attr) if attr is not None else ""
+                name = _unescape(_newlines(attr)) if attr is not None else ""
             stack.append(frame)
         else:
             if not stack or stack[-1][0] != tag:
                 raise ParseError(f"element <{stack[-1][0] if stack else '?'}> closed by </{tag}>")
             frame = stack.pop()
             if frame[2] is not None:
-                value = _unescape("".join(frame[2])).replace("\r\n", "\n").replace("\r", "\n")
-                params.append((_unescape(frame[1]) if frame[1] is not None else "", value))
+                value = _unescape(_newlines("".join(frame[2])))
+                params.append((_unescape(_newlines(frame[1])) if frame[1] is not None else "", value))
             if not stack:
                 return name, params
     legal(xml[pos:])
