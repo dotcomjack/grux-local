@@ -80,9 +80,12 @@ def fetch(src, headers=None):
 def text_of(raw, src):
     s = raw.decode("utf-8", "replace")
     if "<html" in s[:2000].lower():
+        # Scripts and styles go first: a stylesheet can name "<main" in a comment, and finding <main> first would
+        # start inside the <style> and leave its rules as page text (dotcomjack.com blog, 2026-12-04: CSS read as
+        # an unscoped "400").
+        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
         m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
         s = m.group(0) if m else s
-        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
         s = html.unescape(re.sub(r"<[^>]+>", " ", s))
     else:
         s = re.sub(r"^\s*>\s?", "", s, flags=re.M)
@@ -95,9 +98,12 @@ def sentences_of(raw):
     sentence never runs on across a table into the next paragraph."""
     s = raw.decode("utf-8", "replace")
     if "<html" in s[:2000].lower():
+        # Scripts and styles go first: a stylesheet can name "<main" in a comment, and finding <main> first would
+        # start inside the <style> and leave its rules as page text (dotcomjack.com blog, 2026-12-04: CSS read as
+        # an unscoped "400").
+        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
         m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
         s = m.group(0) if m else s
-        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
         s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>|<br\s*/?>", "\n\n", s, flags=re.I)
         s = html.unescape(re.sub(r"<[^>]+>", " ", s))
     else:
