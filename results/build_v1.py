@@ -36,6 +36,14 @@ Mac mini, each beside the first 4B on the same machine. From results/:
 It changes only the 4b tag, moves the first 4B into "replaced" with its after-use reading (no such reading exists for
 the new build), and names the 4b's held-out sets in the top-level machine_note and runtime (asserted); the dated blog's
 view of the tags is unchanged (asserted). It is a fixed point too.
+
+On 2026-12-05 the tag set live since 2026-12-03 was named Grux Local 1.1, and the October set it replaced 1.0. From
+results/:
+
+  python3 build_v1.py --from v1.json --release-1-1 > v1.new.json && mv v1.new.json v1.json
+
+It adds the top-level release and releases fields from the digests already in v1.json and changes nothing else
+(asserted). It is a fixed point too.
 """
 import collections
 import datetime
@@ -757,6 +765,44 @@ def r5_4b(d, replaced, v2_task_set, r5_gate):
                          "second_seed": {"seed": man2["seed"], "verdict": gate2["verdict"], "fails": gate2["fails"]}},
             "waiver": f"DotcomJack waived the gate for this build on {R54_PUBLISHED}",
             "speed_note": "tokens a second not measured for this build"}
+
+
+R11_2B_PUBLISHED = "2026-11-24"   # 1622ac1b replaced the first 2B; republished as NB_DIGEST on NB_PUBLISHED
+NB_PUBLISHED = "2026-11-27"
+R10_ANNOUNCED = "2026-10-23"      # the dotcomjack.com announcement of the first 2B, 4B and 9B
+
+if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--release-1-1"]:
+    # Names the tag set live since 2026-12-03 "1.1" and the October set it replaced "1.0": two new top-level fields,
+    # "release" and "releases", built from the digests already in v1.json and the constants above. Every other field
+    # stays (asserted). A fixed point: run on its own output it writes the same.
+    v1 = json.load(open(sys.argv[2]))
+    tags = v1["tags"]
+    assert (tags["2b"]["manifest_digest"], tags["4b"]["manifest_digest"]) == (NB_DIGEST, R54_DIGEST), \
+        "1.1 is the 86255f20 2B and the 5482e054 4B"
+    first = {r["tag"]: r["manifest_digest"] for r in v1["replaced"]}
+    assert first == {"2b": FIRST_2B, "4b": FIRST_4B}, first
+    nine = tags["9b"]["manifest_digest"]
+    out = {k: v for k, v in v1.items() if k not in ("release", "releases")}
+    out["release"] = "1.1"
+    out["releases"] = [
+        {"release": "1.0", "announced": R10_ANNOUNCED,
+         "tags": {"2b": FIRST_2B, "4b": FIRST_4B, "latest": FIRST_4B, "9b": nine},
+         "note": "The first 2B and 4B are kept under replaced."},
+        {"release": "1.1", "tags": {"2b": NB_DIGEST, "4b": R54_DIGEST, "latest": R54_DIGEST, "9b": nine},
+         "published": {"2b": R11_2B_PUBLISHED, "4b": R54_PUBLISHED, "latest": R54_PUBLISHED},
+         "note": f"The round 5 2B replaced the first 2B on {R11_2B_PUBLISHED} (manifest 1622ac1b) and was republished "
+                 f"with num_batch 256 on {NB_PUBLISHED}; the round 5 4B replaced the first 4B on {R54_PUBLISHED}; "
+                 "the 9b is unchanged from 1.0. The opt-in 4b-v2 is outside both releases."}]
+    for k, v in v1.items():
+        if k not in ("release", "releases"):
+            assert out[k] == v, k
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.dont_write_bytecode = True
+    import check   # the dated blog is checked against this view: its tags and after-use readings must not move
+    for k in ("tags", "loaded_after_use"):
+        assert check.blog_view(out)[k] == check.blog_view(v1)[k], k
+    print(json.dumps(out, indent=1))
+    sys.exit(0)
 
 
 if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--4b-r5"]:
