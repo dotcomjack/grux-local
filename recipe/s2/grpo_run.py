@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""GRPO run (s2/grpo_box.py on a leased spot box), from a train_run adapter, with held-out local's scorer as the reward.
+
+  DAYTONA_API_KEY=<your key> python s2/grpo_run.py --run ../results/grpo-<stamp> --init-adapter <run>/4b/adapter.tar \\
+    --steps 6 --cap 13 --meter <daytona_spend.py> --charter <charter.json> [--families injection] [--save-every 2]
+
+The jobs are train_local's sent jobs in chat_tools and injection (the only families score_local rewards soundly), each
+the request Grux 3.3.1 sends with the shipped 4B's name in ABOUT_YOU (the requests eval_run sampled for the RFT round),
+written once to <run>/jobs.jsonl and checked by s2/data_scan.py before anything is uploaded. The box gets the jobs, the
+start adapter, grpo_box.py, the parser port and the six scorer modules (no Grux source: score_local reads only the job).
+Boxes, the spend meter, capacity waits and spent.json are train_run.box_loop's; a reclaimed box resumes from the last
+checkpoint pulled out. A box also stops itself when the run's --cap would be passed (box_loop checks only between boxes).
+Pulls out metrics.jsonl, the box log, checkpoints and, at the end, adapter.tar.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+import train_local  # noqa: E402
+from eval_run import BOX_EXTRA, PRICE, log  # noqa: E402
+
+SOUND = ("chat_tools", "injection")
+SHOWN = "gruxai.com/grux/grux-local:4b"   # train_run.SHIPPED_NAME of the 4B: what ABOUT_YOU names on a user's Mac
+SCORER = ["suite.py", "local_turn.py", "s2/rules.py", "s2/holdout.py", "s2/holdout_v2.py", "s2/holdout_local.py"]
+CODE = ["s2/grpo_box.py", "s2/qwen35_parse.py"] + SCORER
+
+
+def build_jobs(cases, families=SOUND):
+    """One job per sent train_local case in `families`: the case (the scorer's input), the request's messages and tools,
+    and what that turn offered. Refuses any family outside SOUND."""
+    bad = sorted(set(families) - set(SOUND))
+    if bad:
+        raise SystemExit(f"REFUSED: {bad}: score_local is a sound reward only on {SOUND}")
+    out = []
+    for c in cases:
+        if c["family"] not in families:
+            continue
+        req = train_local.request_local(c, SHOWN)
+        if "not_sent" in req:
+            continue
+        b = req["body"]
+        out.append({"id": c["id"], "family": c["family"], "case": c, "messages": b["messages"],
+                    "tools": b.get("tools") or [], "offered": req["offered"], "prefill": req["prefill"],
+                    "options": b["options"]})
+    return out
+
+
+def jobs_families(path):
+    return {json.loads(l)["family"] for l in open(path) if l.strip()}
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+TRAIN_SETTINGS = ("model", "prompts", "group", "lr", "beta", "rank", "max_new", "seed", "families", "save_every")
+STALL_S = 20 * 60   # the trainer's log has not changed for this long: it is hung, not slow
+
+
+def box_args(a, resume):
+    return (f"--model /workspace/base --init-adapter /workspace/init/adapter --init-sha {a.init_adapter_sha} "
+            f"--jobs jobs.jsonl --out out --render-check {a.render_check} "
+            f"--steps {a.steps} --prompts {a.prompts} --group {a.group} --lr {a.lr} --beta {a.beta} --rank {a.rank} "
+            f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed}" + (" --resume resume/ckpt" if resume else ""))
+
+
+def run_conflict(old, a):
+    """None, or why a launch into a run dir must stop: the start adapter, the base or any training setting differs
+    from the run's manifest (a checkpoint's LoRA trained on one start model must never resume on another). --steps and
+    --cap may change (a run can be extended)."""
+    if not old:
+        return None
+    bad = [f"{k} {old.get(k)!r} then, {getattr(a, k)!r} now" for k in TRAIN_SETTINGS if old.get(k) != getattr(a, k)]
+    if old.get("init_adapter_sha") != a.init_adapter_sha:
+        bad.append(f"start adapter sha {str(old.get('init_adapter_sha'))[:12]} then, {a.init_adapter_sha[:12]} now")
+    return ("this run dir was started with other settings: " + "; ".join(bad)) if bad else None
+
+
+def merge_metrics(path, new_path):
+    """The run's metrics.jsonl, one line per step: rows already here, then each box's, the later box winning a step."""
+    rows = {}
+    for p in (path, new_path):
+        if os.path.exists(p):
+            for line in open(p):
+                try:
+                    r = json.loads(line)
+                    rows[r["step"]] = r
+                except (ValueError, KeyError):
+                    pass
+    with open(path + ".tmp", "w") as f:
+        for k in sorted(rows):
+            f.write(json.dumps(rows[k]) + "\n")
+    os.replace(path + ".tmp", path)
+
+
+def spent_so_far(run_dir):
+    p = os.path.join(run_dir, "spent.json")
+    return float(json.load(open(p))["spent"]) if os.path.exists(p) else 0.0
+
+
+def pull(box, run_dir, names, rename=None):
+    """Best effort: each file out of the box beside the run (metrics merged by step; `rename` maps a box path to a
+    local name). Never raises."""
+    for name in names:
+        dest = os.path.join(run_dir, (rename or {}).get(name, os.path.basename(name)))
+        try:
+            box.get("/workspace/" + name, dest + ".part")
+            if name.endswith("metrics.jsonl"):
+                merge_metrics(dest, dest + ".part")
+                os.remove(dest + ".part")
+            else:
+                os.replace(dest + ".part", dest)
+        except Exception as e:
+            log(f"{name} not pulled: {type(e).__name__}: {str(e)[:120]}", run_dir)
+
+
+def one_box(a, run_dir, tag, base_tag, reservation=None):
+    from train_box import BOOT, TrainBox
+    from daytona import SessionExecuteRequest
+    ckpt_tar = os.path.join(run_dir, "ckpt.tar")
+    spent_before = spent_so_far(run_dir)   # box_loop rewrites spent.json after every box
+    log_name = {"grpo.log": f"grpo.box{1 + sum(n.startswith('grpo.box') for n in os.listdir(run_dir))}.log"}
+    with TrainBox(a.gpu.split(","), "s2-grpo-" + os.path.basename(run_dir), max_minutes=a.max_minutes,
+                  log=lambda m: log(m, run_dir), owner=a.owner, reservation=reservation) as box:
+        gpu = box.info["gpu_type"].split(".")[-1].replace("_", "-")
+        price = PRICE.get(gpu, max(PRICE.values())) + BOX_EXTRA
+        t0 = time.time()
+        stop_at = t0 + max(0.0, a.cap - spent_before - price * 0.05) / price * 3600   # 3 minutes of teardown kept back
+        cost = lambda: (time.time() - t0) / 3600 * price
+        log(f"box {box.info['id'][:8]} {gpu} at ${price:.2f}/h; stops itself at ${a.cap - spent_before:.2f}", run_dir)
+
+        def over():   # checked after every setup phase too: a box with little cap left must not spend it on setup
+            if time.time() >= stop_at:
+                log(f"STOP: cap ${a.cap} reached inside the box during setup", run_dir)
+                return True
+            return False
+        try:
+            box.sh("mkdir -p /workspace/init", timeout=60)
+            code, out = box.run_long("boot", BOOT, max_s=1800, poll_s=15)
+            log(f"boot exit {code}: {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
+            if code != 0:
+                return "boot failed", cost()
+            if over():
+                return "cap", cost()
+            box.put(os.path.join(run_dir, "jobs.jsonl"), "/workspace/jobs.jsonl")
+            box.put(a.init_adapter, "/workspace/init/adapter.tar")
+            for rel in CODE:
+                box.put(os.path.join(os.path.dirname(HERE), rel), "/workspace/" + os.path.basename(rel))
+            code, _ = box.run_long("base", "python -c \"from huggingface_hub import snapshot_download as s; "
+                                   f"s('{a.model}', local_dir='/workspace/base')\" && tar xf init/adapter.tar -C init",
+                                   max_s=1800, poll_s=15)
+            log(f"base weights and start adapter exit {code}", run_dir)
+            if code != 0:
+                return "base or start adapter failed", cost()
+            if over():
+                return "cap", cost()
+            if a.render_check:   # Ollama's own renderer for the check: the base imported as train_run imports it
+                from train_run import MODELFILE
+                box.sh(f"printf '{MODELFILE.format(src='/workspace/base')}' > /workspace/Modelfile", timeout=60)
+                code, out = box.run_long("render-model", "ollama create render-check -f /workspace/Modelfile "
+                                         "--quantize nvfp4", max_s=1800, poll_s=10)
+                log(f"render-check import exit {code}", run_dir)
+                if code != 0:
+                    return "render-check import failed", cost()
+                if over():
+                    return "cap", cost()
+            resume = os.path.exists(ckpt_tar)
+            if resume:
+                box.put(ckpt_tar, "/workspace/ckpt.tar")
+                code, out = box.sh("cd /workspace && mkdir -p resume && tar xf ckpt.tar -C resume && "
+                                   "cat resume/ckpt/step.json", timeout=300)
+                if code != 0:
+                    return f"checkpoint unpack failed: {out[-200:]}", cost()
+                log(f"resuming from {out.strip()[-200:]}", run_dir)
+            box.sb.process.create_session("grpo")
+            box.sb.process.execute_session_command("grpo", SessionExecuteRequest(
+                command=f"cd /workspace && PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python grpo_box.py "
+                        f"{box_args(a, resume)} > grpo.log 2>&1; echo EXIT=$? >> grpo.log", run_async=True))
+            try:
+                pulled = json.load(open(ckpt_tar + ".json"))["step"]
+            except (OSError, ValueError, KeyError):
+                pulled = 0
+            last, last_tail, changed = None, None, time.time()
+            while True:
+                time.sleep(30)
+                code, tail = box.sh("tail -c 4000 /workspace/grpo.log", timeout=60)
+                if tail != last_tail:
+                    last_tail, changed = tail, time.time()
+                lines = tail.splitlines()
+                steps = [l for l in lines if l.startswith(("step ", "MEM ", "logprob check", "RENDER CHECK", "REFUSED"))]
+                new = steps[steps.index(last) + 1:] if last in steps else steps[-3:]
+                for l in new:
+                    log(f"grpo: {l}", run_dir)
+                last = steps[-1] if steps else last
+                ck = [int(m.group(1)) for m in re.finditer(r"^CKPT (\d+)/", tail, re.M)]
+                if ck and max(ck) > pulled:
+                    if box.sh("cd /workspace/out && tar cf /workspace/ckpt.tar ckpt", timeout=600)[0] == 0:
+                        box.get("/workspace/ckpt.tar", ckpt_tar + ".part")
+                        os.replace(ckpt_tar + ".part", ckpt_tar)
+                        pulled = max(ck)
+                        json.dump({"step": pulled}, open(ckpt_tar + ".json", "w"))
+                        log(f"checkpoint {pulled} out", run_dir)
+                        pull(box, run_dir, ["out/metrics.jsonl"])
+                done = [l for l in lines if l.startswith("EXIT=")]
+                stalled = time.time() - changed >= STALL_S
+                if done or stalled or time.time() >= stop_at:
+                    break
+            if not done:
+                log(f"STOP: {'the trainer log has not changed for 20 minutes' if stalled else f'cap ${a.cap} reached inside the box'}; "
+                    "stopping the trainer", run_dir)
+                box.sh("pkill -f grpo_box.py", timeout=60)
+                time.sleep(5)
+            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json"], log_name)
+            ok = bool(done) and done[-1] == "EXIT=0" and "GRPO DONE" in tail
+            if ok:
+                box.sh("cd /workspace/out && tar cf /workspace/adapter.tar adapter", timeout=600)
+                box.get("/workspace/adapter.tar", os.path.join(run_dir, "adapter.tar"))
+                log(f"adapter out ({os.path.getsize(os.path.join(run_dir, 'adapter.tar')) / 1e6:.0f} MB)", run_dir)
+            log(f"grpo finished: {done[-1] if done else 'stalled' if stalled else 'stopped at the cap'}", run_dir)
+            return ("done" if ok else "grpo failed" if done else "grpo stalled" if stalled else "cap"), cost()
+        except Exception as e:
+            why = f"{type(e).__name__}: {str(e)[:300]}"
+            gone = box.gone()
+            log(f"box lost or step failed: {why}; gone={gone}", run_dir)
+            if not gone:
+                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl"], log_name)
+            return ("evicted" if gone else "failed: " + why), cost()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--init-adapter", required=True, help="adapter.tar of the start model (adapter/ inside)")
+    ap.add_argument("--model", default="Qwen/Qwen3.5-4B")
+    ap.add_argument("--families", default="chat_tools,injection",
+                    help="which sound families to draw from (on the rft model chat_tools was mixed 0 of 60 jobs, "
+                         "injection 76 of 140: grpo-capture-20261205)")
+    ap.add_argument("--steps", type=int, required=True)
+    ap.add_argument("--prompts", type=int, default=8)
+    ap.add_argument("--group", type=int, default=8)
+    ap.add_argument("--lr", type=float, default=2e-5, help="LoRA scale; the full run picks it after a short sweep")
+    ap.add_argument("--beta", type=float, default=0.04)
+    ap.add_argument("--rank", type=int, default=16)
+    ap.add_argument("--max-new", type=int, default=512)
+    ap.add_argument("--save-every", type=int, default=2, help="checkpoint every N steps: a reclaimed box resumes there")
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--render-check", type=int, default=50, help="jobs Ollama must render as the template does (0: off)")
+    ap.add_argument("--gpu", default="H200")
+    ap.add_argument("--cap", type=float, required=True)
+    ap.add_argument("--max-minutes", type=int, default=120)
+    ap.add_argument("--max-boxes", type=int, default=3)
+    ap.add_argument("--capacity-wait-hours", type=float, default=2.0)
+    ap.add_argument("--meter", default="")
+    ap.add_argument("--meter-lane", default="grux-local")
+    ap.add_argument("--charter", default="")
+    ap.add_argument("--owner", default="grux")
+    ap.add_argument("--data-scan-vocab", default="")
+    a = ap.parse_args()
+    if a.save_every < 1 and a.max_boxes > 1:
+        sys.exit("REFUSED: --save-every 0 with --max-boxes over 1: a reclaimed box would restart at step 0")
+    families = tuple(sorted({f.strip() for f in a.families.split(",") if f.strip()}))
+    if not families or set(families) - set(SOUND):
+        sys.exit(f"REFUSED: --families {a.families!r}: name one or more of {SOUND}")
+    a.families = ",".join(families)
+    import data_scan
+    import lease
+    from train_run import box_loop, exit_code
+    run_dir = os.path.abspath(a.run)
+    os.makedirs(run_dir, exist_ok=True)
+    a.init_adapter = os.path.abspath(a.init_adapter)
+    a.init_adapter_sha = sha(a.init_adapter)
+    jobs_path = os.path.join(run_dir, "jobs.jsonl")
+    man_path = os.path.join(run_dir, "manifest.json")
+    old = json.load(open(man_path)) if os.path.exists(man_path) else None
+    why = run_conflict(old, a)   # at $0, before any box and before the manifest is rewritten
+    if why:
+        sys.exit("REFUSED: " + why)
+    if not os.path.exists(jobs_path):
+        jobs = build_jobs(train_local.sent(train_local.cases()), families)
+        with open(jobs_path, "w") as f:
+            for j in jobs:
+                f.write(json.dumps(j, ensure_ascii=False) + "\n")
+    if old and old.get("jobs_sha") != sha(jobs_path):
+        sys.exit(f"REFUSED: {jobs_path} is not the file this run started with")
+    held = jobs_families(jobs_path)   # every launch: a jobs file left by a first launch that stopped early included
+    if held != set(families):
+        sys.exit(f"REFUSED: {jobs_path} holds {sorted(held)} jobs, --families says {list(families)}")
+    if not a.meter:
+        sys.exit("no spend meter (--meter): every box needs its own reservation; nothing created")
+    ok, msg = data_scan.check(jobs_path, a.data_scan_vocab or os.environ.get("GRUX_DATA_SCAN_VOCAB", ""),
+                              require_vocab=True)
+    log(msg, run_dir)
+    if not ok:
+        sys.exit(3)
+    lease.install()
+    json.dump({**vars(a), "jobs_sha": sha(jobs_path), "jobs": sum(1 for _ in open(jobs_path))},
+              open(man_path, "w"), indent=1)
+    status, spent = box_loop(a, run_dir, "grpo", "start", spent_so_far(run_dir), box=one_box)
+    json.dump({"status": status}, open(os.path.join(run_dir, "status.json"), "w"))
+    log(f"FINISHED: {status}; spent about ${spent:.2f}", run_dir)
+    sys.exit(exit_code(status))
+
+
+if __name__ == "__main__":
+    main()
