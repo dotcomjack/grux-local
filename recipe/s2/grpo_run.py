@@ -27,6 +27,21 @@ import train_local  # noqa: E402
 from eval_run import BOX_EXTRA, PRICE, log  # noqa: E402
 
 SOUND = ("chat_tools", "injection")
+# The library versions every GRPO measurement was taken on (capture, memory proof, parity boxes, 2026-12-05 boot lines:
+# torch 2.11.0+cu128, transformers 5.26.0, peft 0.22.0, triton 3.9.0, fla 0.6.1). train_box.BOOT upgrades to whatever is
+# newest; a release between the parity run and a training run would void the parity proof, so GRPO boxes pin them.
+PINS = (("'transformers>=4.57' peft", "'transformers==5.26.0' 'peft==0.22.0'"),
+        ("--break-system-packages flash-linear-attention", "--break-system-packages 'flash-linear-attention==0.6.1'"),
+        ("'triton>=3.7.1'", "'triton==3.9.0'"))
+
+
+def pinned_boot(boot):
+    """train_box.BOOT with PINS applied; refuses if any pin no longer finds its text (BOOT changed under it)."""
+    for old, new in PINS:
+        if boot.count(old) != 1:
+            raise SystemExit(f"REFUSED: train_box.BOOT no longer holds {old!r}; update grpo_run.PINS")
+        boot = boot.replace(old, new)
+    return boot
 SHOWN = "gruxai.com/grux/grux-local:4b"   # train_run.SHIPPED_NAME of the 4B: what ABOUT_YOU names on a user's Mac
 SCORER = ["suite.py", "local_turn.py", "s2/rules.py", "s2/holdout.py", "s2/holdout_v2.py", "s2/holdout_local.py"]
 CODE = ["s2/grpo_box.py", "s2/qwen35_parse.py"] + SCORER
@@ -192,7 +207,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             return False
         try:
             box.sh("mkdir -p /workspace/init", timeout=60)
-            code, out = box.run_long("boot", BOOT, max_s=1800, poll_s=15)
+            code, out = box.run_long("boot", pinned_boot(BOOT), max_s=1800, poll_s=15)
             log(f"boot exit {code}: {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
             if code != 0:
                 return "boot failed", cost()

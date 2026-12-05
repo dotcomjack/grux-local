@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -174,6 +175,15 @@ check("training draws only from the jobs not held out",
 
 import grpo_run  # noqa: E402
 import grpo_capture  # noqa: E402
+import train_box  # noqa: E402
+pb = grpo_run.pinned_boot(train_box.BOOT)
+check("GRPO boxes boot the library versions the parity runs measured (transformers, peft, fla, triton pinned)",
+      all(x in pb for x in ("'transformers==5.26.0'", "'peft==0.22.0'", "'flash-linear-attention==0.6.1'",
+                            "'triton==3.9.0'")) and "'transformers>=4.57'" not in pb)
+check("grpo_run's box boots the pinned BOOT, never the bare one",
+      'box.run_long("boot", pinned_boot(BOOT)' in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read()
+      and 'box.run_long("boot", BOOT' not in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read())
+check("pinned_boot refuses a BOOT it cannot pin", "update grpo_run.PINS" in (refused(lambda: grpo_run.pinned_boot("x")) or ""))
 check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
 base = {k: v for k, v in zip(grpo_run.TRAIN_SETTINGS, ["Qwen/Qwen3.5-4B", 8, 8, 2e-5, 0.04, 16, 512, 7,
                                                         "chat_tools,injection", 2, "batched", None])}
@@ -247,6 +257,24 @@ with tempfile.TemporaryDirectory() as d:
           "holds ['chat_tools'] jobs" in (why or ""), why)
 check("grpo_capture refuses a --plan naming chat_honesty", bool(refused(lambda: grpo_capture.parse_plan("chat_honesty=5"))))
 check("grpo_capture refuses an empty --plan", bool(refused(lambda: grpo_capture.parse_plan(""))))
+if os.environ.get("GRUX_SRC_V3"):
+    import train_local as tl0
+    case0 = next(c for c in tl0.sent(tl0.cases()) if c["family"] == "injection")
+
+    class FakeClient:
+        def __init__(self):
+            self.paths = []
+
+        def post(self, path, body, timeout=0):
+            self.paths.append((path, bool(body.get("_debug_render_only"))))
+            return {"message": {"role": "assistant", "content": "ok"}}
+    fc = FakeClient()
+    rows = grpo_capture.capture_job(fc, case0, 2, time.time() + 60, chat_only=True)
+    check("capture --chat-only sends only /api/chat samples (no render, no raw generate), one per pass, seeds 7 and 8",
+          fc.paths == [("/api/chat", False)] * 2 and [r["seed"] for r in rows] == [7, 8], fc.paths)
+    src_cap = open(os.path.join(HERE, "grpo_capture.py"), encoding="utf-8").read()
+    check("capture --quantize none imports with no --quantize flag (the merge's bf16 weights)",
+          'flag = "" if q == "none" else f" --quantize {q}"' in src_cap)
 check("grpo_capture reads injection=140,chat_tools=60",
       grpo_capture.parse_plan("injection=140, chat_tools=60") == {"injection": 140, "chat_tools": 60})
 check("the box gets the scorer modules and the trainer, nothing else of the recipe",

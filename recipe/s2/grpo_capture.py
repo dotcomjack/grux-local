@@ -90,13 +90,18 @@ def raw_from_logprobs(resp):
     return "".join(x.get("token", "") for x in lp)
 
 
-def capture_job(client, case, passes, deadline):
-    """Every pass of one job. Returns the rows (a failed call is written with its error, never dropped)."""
+def capture_job(client, case, passes, deadline, chat_only=False):
+    """Every pass of one job. Returns the rows (a failed call is written with its error, never dropped). chat_only: no
+    render and no /api/generate beside each sample (a pass-rate measurement, half the calls)."""
     rows = []
     req1 = request_for(case, 1)
     try:
+        if chat_only:
+            raise LookupError("chat only")
         rendered = client.post("/api/chat", dict(req1["body"], _debug_render_only=True), timeout=300)
         prompt = (rendered.get("_debug_info") or {}).get("rendered_template")   # api.ChatResponse._debug_info
+    except LookupError:
+        prompt, rendered = None, {}
     except Exception as e:
         prompt, rendered = None, {"error": f"{type(e).__name__}: {str(e)[:200]}"}
     for k in range(1, passes + 1):
@@ -173,10 +178,15 @@ def run_box(a, run_dir, jobs, rid, price_h, t_enter):
         if code != 0:
             return "merge failed"
         box.sh(f"printf '{MODELFILE.format(src='/workspace/out/merged')}' > /workspace/Modelfile", timeout=60)
-        code, out = box.run_long("create", f"ollama create {TAG} -f /workspace/Modelfile --quantize nvfp4",
-                                 max_s=1800, poll_s=10)
-        log(f"import {TAG}: exit {code} {out.strip().splitlines()[-1:] if out.strip() else ''}", run_dir)
-        if code != 0:
+        for q in a.quantize.split(","):   # in order, until one imports ("none": the merge's own bf16 weights)
+            flag = "" if q == "none" else f" --quantize {q}"
+            code, out = box.run_long(f"create-{q}", f"ollama create {TAG} -f /workspace/Modelfile{flag}",
+                                     max_s=1800, poll_s=10)
+            log(f"import {TAG} as {q}: exit {code} {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
+            if code == 0:
+                json.dump({"quantize": q}, open(os.path.join(run_dir, "import.json"), "w"))
+                break
+        else:
             return "import failed"
         client = box.ollama()
         version = client.get("/api/version").get("version")
@@ -193,7 +203,8 @@ def run_box(a, run_dir, jobs, rid, price_h, t_enter):
         with open(pairs, "a") as f:
             for window in sorted(by_window):
                 with cf.ThreadPoolExecutor(a.parallel) as pool:
-                    for rows in pool.map(lambda c: capture_job(client, c, a.passes, deadline), by_window[window]):
+                    for rows in pool.map(lambda c: capture_job(client, c, a.passes, deadline, a.chat_only),
+                                         by_window[window]):
                         for r in rows:
                             if (r["case"], r["pass"]) in have:
                                 continue
@@ -317,6 +328,9 @@ def main():
     ap.add_argument("--max-minutes", type=int, default=120)
     ap.add_argument("--meter", default="")
     ap.add_argument("--meter-lane", default="grux-local")
+    ap.add_argument("--quantize", default="nvfp4", help="Ollama import, tried in order until one works: nvfp4 (what a "
+                    "Mac serves), none (bf16, the merge as trained), int8, ...")
+    ap.add_argument("--chat-only", action="store_true", help="only /api/chat per sample (no render, no raw generate)")
     ap.add_argument("--report", action="store_true", help="read <run>/pairs.jsonl; no box")
     ap.add_argument("--compare", default="", help="with --report: an eval_run train_local run dir sampled at the same seeds")
     ap.add_argument("--render-model", default="", help="with --report: a tokenizer to render with (needs transformers)")
@@ -336,7 +350,7 @@ def main():
         if "not_sent" in request_for(c, 1):
             raise SystemExit(f"REFUSED: {c['id']} is not sent by 3.3.1")
     json.dump({"plan": plan, "jobs": [c["id"] for c in jobs], "passes": a.passes, "base_seed": BASE_SEED,
-               "tag": TAG, "shown": SHOWN, "adapter": a.adapter, "model": a.model,
+               "tag": TAG, "shown": SHOWN, "quantize": a.quantize, "chat_only": a.chat_only, "adapter": a.adapter, "model": a.model,
                "cap": a.cap, "job_sha": train_local.case_sha(jobs)}, open(os.path.join(run_dir, "manifest.json"), "w"),
               indent=1)
     gpu = max(a.gpu.split(","), key=lambda g: PRICE.get(g, 0))
