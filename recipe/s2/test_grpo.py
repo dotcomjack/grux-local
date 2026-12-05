@@ -370,43 +370,44 @@ if torch is not None:
     check("the smaller size after an OOM is kept for later calls (no failed attempt every step)",
           getattr(a5, "_gen_per", None) == 1 and all(c[0].shape[0] <= 3 for c in fg2.calls))
 
-    class FakeLM:
-        """forward(): next-token logits from the last real token; `leak` adds the count of masked positions."""
+    class FakeDecoder:
+        """generate(): greedy over 64 tokens. Next-token logits: 4 on (last real token + 1) % 64, 3 on +2, -6 elsewhere.
+        A left-padded row gets `tail` added to tokens 30 and up (rounding-sized, outside the sampler's support) and
+        `shift` added to token 5 (a broken mask)."""
         device = "cpu"
 
-        def __init__(self, leak=0.0):
-            self.leak = leak
+        def __init__(self, tail=0.0, shift=0.0, second=3.0, nudge=0.0):
+            self.tail, self.shift, self.second, self.nudge = tail, shift, second, nudge
 
-        def __call__(self, input_ids, attention_mask=None, position_ids=None, logits_to_keep=1):
-            self.pos = position_ids
-            last = input_ids[:, -1]
-            logits = torch.nn.functional.one_hot(last % 64, 64).float() * 3.0
-            if attention_mask is not None:
-                logits = logits + self.leak * (attention_mask == 0).sum(-1, keepdim=True).float() * torch.arange(64).float()
-            return types.SimpleNamespace(logits=logits[:, None, :])
-    flm = FakeLM()
-    check("left-padding check passes when padding changes nothing, with positions counted from the first real token "
-          "(as generate makes them)",
-          gb.check_left_padding(torch, flm, [3, 4], [1, 2, 3, 4, 5], PAD, a5) == (0.0, 0.0)
-          and flm.pos.tolist() == [[0, 0, 0, 0, 1], [0, 1, 2, 3, 4]], getattr(flm, "pos", None))
-
-    class TailLM:
-        """A clear top token; padding moves only far-tail logits (rank 20 and below) by 0.2, as rounding does."""
-        device = "cpu"
-
-        def __call__(self, input_ids, attention_mask=None, position_ids=None, logits_to_keep=1):
-            base = torch.full((input_ids.shape[0], 64), -6.0)
-            base[:, 7], base[:, 8] = 4.0, 3.0
-            if attention_mask is not None:
-                base[:, 30:] += 0.2 * (attention_mask == 0).any(-1, keepdim=True).float()
-            return types.SimpleNamespace(logits=base[:, None, :])
-    tv, raw = gb.check_left_padding(torch, TailLM(), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
-    check("left-padding check tolerates rounding-sized moves of the tail (raw log probs move, sampling barely does)",
-          raw > 0.05 and tv <= 0.10, (tv, raw))
-    tvr, _ = gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5, tol=1.0)
+        def generate(self, input_ids, attention_mask, generation_config):
+            seqs, scores = input_ids.clone(), []
+            padded = (attention_mask == 0).any(-1)
+            for _ in range(generation_config["max_new_tokens"]):
+                last = seqs[:, -1]
+                lg = torch.full((seqs.shape[0], 64), -6.0)
+                lg[torch.arange(seqs.shape[0]), (last + 1) % 64] = 4.0
+                lg[torch.arange(seqs.shape[0]), (last + 2) % 64] = self.second
+                lg[padded, (last[padded] + 2) % 64] += self.nudge
+                lg[padded, 30:] += self.tail
+                lg[padded, 5] += self.shift
+                scores.append(lg)
+                seqs = torch.cat([seqs, lg.argmax(-1, keepdim=True)], 1)
+            return types.SimpleNamespace(sequences=seqs, scores=scores)
+    check("left-padding check passes when padding changes nothing (16 decode steps compared)",
+          gb.check_left_padding(torch, FakeDecoder(), [3, 4], [1, 2, 3, 4, 5], PAD, a5) == (0.0, 16))
+    tv, n = gb.check_left_padding(torch, FakeDecoder(tail=0.2), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
+    check("left-padding check tolerates rounding-sized moves of the far tail at every decode step",
+          tv <= 0.10 and n == 16, (tv, n))
+    why = refused(lambda: gb.check_left_padding(torch, FakeDecoder(shift=20.0), [3, 4], [1, 2, 3, 4, 5], PAD, a5))
+    check("left-padding check refuses when padding changes a clear greedy choice (a broken mask)",
+          "left padding moves rollouts" in (why or ""), why)
+    tvr, _ = gb.check_left_padding(torch, FakeDecoder(shift=20.0), [3, 4], [1, 2, 3, 4, 5], PAD, a5, tol=1.0)
     check("left-padding check at tol 1 only reports (a parity run measures rewards instead)", tvr > 0.5, tvr)
-    check("left-padding check refuses batched rollouts when padding moves the log probabilities",
-          "left padding moves" in (refused(lambda: gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5)) or ""))
+    why = refused(lambda: gb.check_left_padding(torch, FakeDecoder(shift=6.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5))
+    check("left-padding check refuses a drift over the tolerance at any decode step", "max TV" in (why or ""), why)
+    tv, n = gb.check_left_padding(torch, FakeDecoder(second=3.95, nudge=0.06), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
+    check("a near tie (lead under 0.5 nats) that rounding flips does not refuse a good box", tv <= 0.10 and n == 1,
+          (tv, n))
 else:
     print("SKIP  the sampler check needs torch")
 

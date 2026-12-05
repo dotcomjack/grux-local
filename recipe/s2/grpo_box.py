@@ -399,14 +399,19 @@ def sample_batch(torch, model, prompts, a, end_ids, pad_id):
     return [comps[k * a.group:(k + 1) * a.group] for k in range(len(prompts))]
 
 
-def check_left_padding(torch, model, short, long, pad_id, a, tol=0.10):
-    """A tripwire for broken padding (a mask that no longer reaches the linear-attention layers, a library change):
-    the next-token SAMPLING distribution of a prompt alone and left padded beside a longer one (positions from the mask,
-    as generate makes them), both through the Ollama-order sampler. Refuses when the total variation distance is over
-    `tol` or the most likely token changes. Rounding alone moves raw log probabilities (fla's chunked kernels see other
-    chunk boundaries under left padding: the top-50 log probabilities moved by up to 0.129 on the 2026-12-05 parity box),
-    so the reward-level parity run (serial against batched on the same jobs) is the proof; this only catches breakage.
-    Returns (tv, raw top-50 log-probability difference)."""
+MARGIN = 0.5   # nats: a top-1 lead under this can flip on rounding alone (the parity box moved tail log probs 0.129)
+
+
+def check_left_padding(torch, model, short, long, pad_id, a, tol=0.10, steps=16):
+    """A tripwire for broken padding (a mask that no longer reaches the linear-attention layers, a decode cache seeded
+    from pads, a library change). Greedy-decodes `steps` tokens of `short` alone and left padded beside `long` (generate's
+    own prefill and decode paths) and compares, at every step until the two greedy paths part, the next-token SAMPLING
+    distribution through the Ollama-order sampler. Refuses when the largest total variation distance is over `tol`, or
+    when the greedy tokens part at a step whose solo top-1 lead was over MARGIN (a clear choice changed). Rounding alone
+    moves raw log probabilities (fla's chunked kernels see other chunk boundaries under left padding: the far-tail top-50
+    log probabilities moved by up to 0.129 on the 2026-12-05 parity box), so the reward-level parity run (serial against
+    batched on the same jobs) is the proof; this only catches breakage. Returns (max TV, steps compared)."""
+    from transformers import GenerationConfig
     dev = getattr(model, "device", "cuda")
     width = len(long)
     ids = torch.full((2, width), pad_id, dtype=torch.long, device=dev)
@@ -414,24 +419,32 @@ def check_left_padding(torch, model, short, long, pad_id, a, tol=0.10):
     for r, p in enumerate((short, long)):
         ids[r, width - len(p):] = torch.tensor(p, device=dev)
         mask[r, width - len(p):] = 1
-    pos = (mask.cumsum(-1) - 1).clamp(min=0)
-    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
-    hist = torch.tensor([short], device=dev)
+    gc = GenerationConfig(do_sample=False, max_new_tokens=steps, min_new_tokens=steps, output_scores=True,
+                          return_dict_in_generate=True, pad_token_id=pad_id, eos_token_id=None)
     with torch.no_grad():
-        solo = model(input_ids=ids[:1, width - len(short):], logits_to_keep=1).logits[0, -1].float()
-        both = model(input_ids=ids, attention_mask=mask, position_ids=pos, logits_to_keep=1).logits[0, -1].float()
-    lp_s, lp_b = torch.log_softmax(solo, -1), torch.log_softmax(both, -1)
-    top = lp_s.topk(50).indices
-    raw = (lp_s[top] - lp_b[top]).abs().max().item()
-    p_s, p_b = proc(hist, solo[None])[0].exp(), proc(hist, both[None])[0].exp()
-    tv = 0.5 * (p_s - p_b).abs().sum().item()
-    same_top = int(solo.argmax()) == int(both.argmax())
-    print(f"left-padding check: sampling TV distance {tv:.5f}, top token {'same' if same_top else 'CHANGED'}, raw top-50 "
-          f"log-prob difference {raw:.5f} ({len(short)} tokens padded to {width})", flush=True)
-    if tol < 1 and not (tv <= tol and same_top):
-        raise SystemExit(f"REFUSED: left padding moves the sampling distribution (TV {tv:.4f} > {tol} or the top token "
-                         "changed); use --rollout serial")
-    return tv, raw
+        solo = model.generate(input_ids=ids[:1, width - len(short):], attention_mask=mask[:1, width - len(short):],
+                              generation_config=gc)
+        both = model.generate(input_ids=ids, attention_mask=mask, generation_config=gc)
+    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
+    seq_s, seq_b = solo.sequences[0, len(short):].tolist(), both.sequences[0, width:].tolist()
+    worst, compared, verdict = 0.0, 0, None
+    for t in range(min(len(solo.scores), len(both.scores))):
+        hist = torch.tensor([short + seq_s[:t]], device=dev)
+        ls, lb = solo.scores[t][0].float(), both.scores[t][0].float()
+        tv = 0.5 * (proc(hist, ls[None])[0].exp() - proc(hist, lb[None])[0].exp()).abs().sum().item()
+        worst, compared = max(worst, tv), t + 1
+        if seq_s[t] != seq_b[t]:
+            top2 = torch.log_softmax(ls, -1).topk(2).values
+            if (top2[0] - top2[1]).item() > MARGIN:
+                verdict = f"the greedy token changed at step {t + 1} with a solo lead of {(top2[0] - top2[1]).item():.3f} nats"
+            break
+    print(f"left-padding check: max sampling TV {worst:.5f} over {compared} decode steps, greedy paths "
+          f"{'agree' if seq_s[:compared] == seq_b[:compared] else 'part at step %d' % compared} "
+          f"({len(short)} tokens padded to {width})", flush=True)
+    if tol < 1 and (worst > tol or verdict):
+        raise SystemExit(f"REFUSED: left padding moves rollouts (max TV {worst:.4f} vs tolerance {tol}"
+                         + (f"; {verdict}" if verdict else "") + "); use --rollout serial")
+    return worst, compared
 
 
 def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):
