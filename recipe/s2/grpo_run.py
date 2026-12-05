@@ -245,7 +245,9 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 if tail != last_tail:
                     last_tail, changed = tail, time.time()
                 lines = tail.splitlines()
-                steps = [l for l in lines if l.startswith(("step ", "MEM ", "logprob check", "RENDER CHECK", "REFUSED"))]
+                steps = [l for l in lines if l.startswith(("step ", "MEM ", "logprob check", "RENDER CHECK", "REFUSED",
+                                                           "left-padding check", "GEN OOM"))
+                         or (l.startswith("EVAL ") and ": pass " in l)]
                 new = steps[steps.index(last) + 1:] if last in steps else steps[-3:]
                 for l in new:
                     log(f"grpo: {l}", run_dir)
