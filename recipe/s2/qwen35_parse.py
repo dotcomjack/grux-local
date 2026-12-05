@@ -4,7 +4,10 @@ A GRPO rollout made outside Ollama (Hugging Face generate) must be scored on the
 eval_run stores only that parsed message (eval_run.one_local). This is a line-for-line port of
 model/parsers/qwen35.go and qwen3coder.go at tag v0.40.8 (commit f580b548), for think false, the only way Grux calls
 (suite.THINK, local_turn.chat_request_v331): Qwen35Parser.Init then starts in its content state and hands every byte to
-Qwen3CoderParser, so the reply is that parser run over the whole text with done true.
+Qwen3CoderParser. The MLX runner's last chunk is Done with empty content (mlxrunner/pipeline.go decode), and
+Qwen35Parser.eat returns at once on an empty buffer (qwen35.go, content state), so Qwen3CoderParser.Add never sees
+done=true: what it withheld at the end (trailing whitespace, a partial "<tool_call>" prefix and the whitespace before
+it, an unclosed call) is never sent. The reply is that parser run over the whole text without its done flush.
 
   parse(raw, tools) -> {"role": "assistant", "content": str, "tool_calls": [{"function": {"index", "name",
                                                                                          "arguments"}}]}
@@ -19,8 +22,9 @@ import re
 TOOL_OPEN, TOOL_CLOSE = "<tool_call>", "</tool_call>"
 # Go's unicode.IsSpace (the White_Space property): Python's str.isspace also counts U+001C to U+001F, Go does not.
 _GO_SPACE = set("\t\n\v\f\r \u0085      　") | {chr(c) for c in range(0x2000, 0x200b)}
-_TAG = re.compile(r"<(\w+)=([^>]+)>")                                   # qwenTagRegex
-_XML_TAG = re.compile(r'</?(?:function|parameter)(?:\s+name="[^"]*")?>')  # qwenXMLTagRegex
+# RE2's \w and \s are ASCII ([0-9A-Za-z_], [\t\n\f\r ]); Python's are Unicode unless re.ASCII.
+_TAG = re.compile(r"<(\w+)=([^>]+)>", re.ASCII)                                   # qwenTagRegex
+_XML_TAG = re.compile(r'</?(?:function|parameter)(?:[\t\n\f\r ]+name="[^"]*")?>')  # qwenXMLTagRegex
 _INT = re.compile(r"[+-]?[0-9]+\Z")                                      # strconv.ParseInt(s, 10, 64)
 _FLOAT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*(?:[eE][+-]?[0-9]+)?|\.[0-9]+(?:[eE][+-]?[0-9]+)?|"
                     r"inf|infinity|nan)\Z", re.I)                        # strconv.ParseFloat, decimal forms
@@ -45,8 +49,17 @@ def lstrip_go(s):
     return s[i:]
 
 
+def overlap(s, tag):
+    """The longest suffix of s that is a proper prefix of tag (qwen3coder.go overlap)."""
+    for n in range(min(len(s), len(tag) - 1), 0, -1):
+        if s.endswith(tag[:n]):
+            return n
+    return 0
+
+
 def split_events(text):
-    """Qwen3CoderParser.eat over the whole text, then Add's done flush: [("content", s) | ("call", raw)]."""
+    """Qwen3CoderParser.eat over the whole text, never flushed: [("content", s) | ("call", raw)]. At the end, content
+    loses its trailing whitespace, or a partial open tag and the whitespace before it; an unclosed call is dropped."""
     events, acc, collecting = [], text, False
     while True:
         if not collecting:
@@ -57,16 +70,17 @@ def split_events(text):
                     events.append(("content", before))
                 collecting = True
                 continue
-            if acc:   # done: the rest is content (the streaming parser only withheld its trailing whitespace)
-                events.append(("content", acc))
+            n = overlap(acc, TOOL_OPEN)
+            keep = rstrip_go(acc[:len(acc) - n])   # the unambiguous part eat emits; the rest stays withheld
+            if keep:
+                events.append(("content", keep))
             return events
         if TOOL_CLOSE in acc:
             before, after = acc.split(TOOL_CLOSE, 1)
             events.append(("call", before))
             acc, collecting = lstrip_go(after), False
             continue
-        events.append(("content", TOOL_OPEN + acc))   # done inside an unclosed call: Ollama gives it back as text
-        return events
+        return events   # an unclosed call: held for a close tag that never comes
 
 
 def _xml_escape_attr(s):
@@ -102,27 +116,34 @@ def _unescape(s):
     def one(m):
         e = m.group(1)
         if e[0] == "#":
-            return chr(int(e[2:], 16) if e[1] in "xX" else int(e[1:]))
+            n = int(e[2:], 16) if e[1] in "xX" else int(e[1:])
+            if n > 0x10FFFF or not _legal_xml_char(chr(n)):   # Go: "invalid character entity"
+                raise ParseError(f"invalid character entity &{e};")
+            return chr(n)
         return {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}[e]
     if "&" in _ENTITY.sub("", s):
         raise ParseError("invalid character entity")
     return _ENTITY.sub(one, s)
 
 
-_ELEM = re.compile(r'<(/?)(function|parameter)(?:\s+name="([^"]*)")?>')
+_ELEM = re.compile(r'<(/?)(function|parameter)(?:[\t\n\f\r ]+name="([^"]*)")?>')
 
 
 def unmarshal_function(xml):
     """xml.Unmarshal into XMLFunctionCall: the first <function> element, its name attribute and each direct
     <parameter>'s character data. The input is transform_to_xml's output, so the only elements are function and
-    parameter tags; anything Go's decoder would refuse (an unclosed or crossed tag, an illegal character) raises."""
-    for ch in xml:
-        if not _legal_xml_char(ch):
-            raise ParseError(f"illegal character code U+{ord(ch):04X}")
+    parameter tags; anything Go's decoder would refuse up to the root's end (an unclosed or crossed tag, an illegal
+    character) raises. Text after the root's end is never read, as Unmarshal never reads it."""
+    def legal(t):
+        for ch in t:
+            if not _legal_xml_char(ch):
+                raise ParseError(f"illegal character code U+{ord(ch):04X}")
+        return t
     stack, name, params, root_seen = [], None, [], False
     pos = 0
     for m in _ELEM.finditer(xml):
-        text = xml[pos:m.start()]
+        text = legal(xml[pos:m.start()])
+        legal(m.group(0))   # an attribute value is read too
         pos = m.end()
         closing, tag, attr = m.group(1) == "/", m.group(2), m.group(3)
         if stack and stack[-1][0] == "parameter" and stack[-1][2] is not None:
@@ -146,6 +167,7 @@ def unmarshal_function(xml):
                 params.append((_unescape(frame[1]) if frame[1] is not None else "", value))
             if not stack:
                 return name, params
+    legal(xml[pos:])
     if not root_seen:
         raise ParseError("EOF")
     raise ParseError("XML syntax error: unexpected EOF")

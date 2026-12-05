@@ -26,7 +26,9 @@ def tool(name, props):
     return {"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": props}}}
 
 
-# qwen3coder_test.go TestQwenParserStreaming, read whole (the done flush included)
+# qwen3coder_test.go TestQwenParserStreaming, read whole. The server never flushes Qwen3CoderParser at the end (the MLX
+# runner's last chunk is Done with empty content, and qwen35.go's content state returns on an empty buffer), so what
+# the streaming parser withholds at the end is never sent.
 ev = q.split_events
 check("content before a tool call is cut at the tag, its trailing space dropped",
       ev("hi there <tool_call>x</tool_call>") == [("content", "hi there"), ("call", "x")], ev("hi there <tool_call>x</tool_call>"))
@@ -34,11 +36,12 @@ check("two calls with content around them: before1, call, after1, call, after2",
       ev("before1<tool_call>in tool call</tool_call>after1<tool_call>in tool call 2</tool_call>after2") ==
       [("content", "before1"), ("call", "in tool call"), ("content", "after1"), ("call", "in tool call 2"),
        ("content", "after2")])
-check("whitespace after a closing tag is dropped, trailing whitespace at the very end is kept",
-      ev("<tool_call>a</tool_call>\n\n  done \n") == [("call", "a"), ("content", "done \n")])
-check("an unclosed call comes back as text, its open tag restored",
-      ev("ok <tool_call>\n<function=x>") == [("content", "ok"), ("content", "<tool_call>\n<function=x>")])
-check("a partial open tag at the end is content", ev("text <tool_") == [("content", "text <tool_")])
+check("whitespace after a closing tag is dropped, and trailing whitespace at the very end is never sent",
+      ev("<tool_call>a</tool_call>\n\n  done \n") == [("call", "a"), ("content", "done")])
+check("an unclosed call is never sent, nor the whitespace before its open tag",
+      ev("ok <tool_call>\n<function=x>") == [("content", "ok")])
+check("a partial open tag at the end is withheld with the whitespace before it", ev("text <tool_") == [("content", "text")])
+check("a partial tag that is not one is content", ev("a <toolbox> b") == [("content", "a <toolbox> b")])
 check("Go's whitespace, not Python's: U+001C is not trimmed before a tag",
       ev("a\x1c<tool_call>b</tool_call>") == [("content", "a\x1c"), ("call", "b")])
 
@@ -101,6 +104,16 @@ for bad in ("<tool_call>\n<function=a>\n<parameter=x>\n1\n</function>\n</tool_ca
         check(f"a malformed call raises, as Ollama fails the request: {bad[12:40]!r}", False, "no error")
     except q.ParseError:
         check(f"a malformed call raises, as Ollama fails the request: {bad[12:40]!r}", True)
+try:
+    q.parse('<tool_call>\n<function name="&#1114112;">\n</function>\n</tool_call>')
+    check("a character entity past U+10FFFF raises ParseError, not ValueError", False, "no error")
+except q.ParseError:
+    check("a character entity past U+10FFFF raises ParseError, not ValueError", True)
+v = q.parse("<tool_call>\n<function=f>\n<parameter=v>\n<caf\u00e9=1>\n</parameter>\n</function>\n</tool_call>")
+check("RE2's \\w is ASCII: <caf\u00e9=1> in a value stays as written",
+      v["tool_calls"][0]["function"]["arguments"] == {"v": "<caf\u00e9=1>"}, v)
+check("text after the root's end is never read (an illegal character there is no error)",
+      q.parse("<tool_call>\n<function=f>\n</function>\x01\n</tool_call>")["tool_calls"][0]["function"]["name"] == "f")
 check("same_message ignores call ids", q.same_message(
     {"content": "", "tool_calls": [{"id": "call_1", "function": {"index": 0, "name": "a", "arguments": {}}}]},
     {"content": "", "tool_calls": [{"id": "call_2", "function": {"index": 0, "name": "a", "arguments": {}}}]}))

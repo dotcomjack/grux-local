@@ -75,11 +75,11 @@ def pick_jobs(cases, plan, seed=BASE_SEED):
 def request_for(case, k, tag=TAG):
     """Pass k of a job: the 3.3.1 request naming the shipped 4B tag (as eval_run sampled it), at seed 7 + k - 1, sent
     to `tag`. The job keeps its own window (train_local), so a 4B sample sees 8,192, 16,384 and 32,768."""
-    suite.SEED = BASE_SEED + k - 1
     req = train_local.request_local(case, SHOWN)
     if "not_sent" in req:
         return req
-    return dict(req, body=dict(req["body"], model=tag))
+    body = req["body"]   # the seed set here, never through the global suite.SEED that worker threads share
+    return dict(req, body=dict(body, model=tag, options=dict(body["options"], seed=BASE_SEED + k - 1)))
 
 
 def raw_from_logprobs(resp):
@@ -262,6 +262,11 @@ def report(run_dir, compare=None, model=None):
                 p2.append((r, qwen35_parse.same_message(_safe_parse(qwen35_parse, gen["response"], tools), msg)))
             else:
                 diverged += 1
+    missing = []
+    if not p1:
+        missing.append("logprob pairs")
+    if not p2:
+        missing.append("generate pairs")
     out["parser"] = {
         "logprob_pairs": len(p1), "logprob_agree": sum(ok for _, ok in p1),
         "logprob_diffs": [f"{r['case']}#{r['pass']}" for r, ok in p1 if not ok],
@@ -283,6 +288,11 @@ def report(run_dir, compare=None, model=None):
             if mine != r["rendered"]:
                 diff.append(r["case"])
         out["render"] = {"jobs": len(seen), "same": sum(seen.values()), "diffs": diff[:20]}
+        if not seen:
+            missing.append("renders")
+    elif not any(r.get("rendered") for r in rows):
+        missing.append("renders")
+    out["NOT_MEASURED"] = missing   # a reading with nothing behind it is said, never shown as 0 of 0
     json.dump(out, open(os.path.join(run_dir, "report.json"), "w"), indent=1)
     return out
 

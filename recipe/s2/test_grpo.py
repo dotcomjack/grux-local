@@ -124,7 +124,8 @@ with tempfile.TemporaryDirectory() as d:
     chats = [b for p_, b in seen if p_ == "/api/chat"]
     check("render check: Ollama's render equal to the template's on every job checked passes (3 of 3), think off, "
           "render only, then the model is unloaded",
-          why is None and rep["same"] == 3 and all(b["_debug_render_only"] and b["think"] is False for b in chats)
+          why is None and rep["same"] == 3 and all(b["_debug_render_only"] and b["think"] is False and "options" not in b
+                                                   for b in chats)
           and seen[-1] == ("/api/generate", {"model": "m", "keep_alive": 0}), (why, rep, seen[-1]))
     srv.shutdown()
     url, seen, srv = stub_ollama(lambda b: "T:" + b["messages"][-1]["content"] + ("" if b["messages"][-1]["content"] == "m3"
@@ -138,6 +139,29 @@ with tempfile.TemporaryDirectory() as d:
 import grpo_run  # noqa: E402
 import grpo_capture  # noqa: E402
 check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
+base = {k: v for k, v in zip(grpo_run.TRAIN_SETTINGS, ["Qwen/Qwen3.5-4B", 8, 8, 2e-5, 0.04, 16, 512, 7,
+                                                        "chat_tools,injection", 2])}
+old = dict(base, init_adapter_sha="a" * 64, steps=6, cap=13)
+now = types.SimpleNamespace(**dict(base, init_adapter_sha="a" * 64, steps=200, cap=90))
+check("run_conflict: a relaunch with more steps and a bigger cap resumes", grpo_run.run_conflict(old, now) is None)
+check("run_conflict: no manifest is no conflict", grpo_run.run_conflict(None, now) is None)
+check("run_conflict: another start adapter is refused (a checkpoint never resumes onto another merge)",
+      "start adapter" in (grpo_run.run_conflict(old, types.SimpleNamespace(**dict(vars(now), init_adapter_sha="b" * 64)))
+                          or ""))
+check("run_conflict: another lr, group or family set is refused",
+      all(grpo_run.run_conflict(old, types.SimpleNamespace(**dict(vars(now), **{k: v}))) for k, v in
+          (("lr", 1e-4), ("group", 4), ("families", "injection"))))
+with tempfile.TemporaryDirectory() as d:
+    mp, np_ = os.path.join(d, "m.jsonl"), os.path.join(d, "n.jsonl")
+    open(mp, "w").write("".join(json.dumps({"step": k, "box": 1}) + "\n" for k in (1, 2, 3)))
+    open(np_, "w").write("".join(json.dumps({"step": k, "box": 2}) + "\n" for k in (3, 4)))
+    grpo_run.merge_metrics(mp, np_)
+    got = [(r["step"], r["box"]) for r in map(json.loads, open(mp))]
+    check("metrics merge by step: an evicted box's steps stay, the resumed box's later copy of a step wins",
+          got == [(1, 1), (2, 1), (3, 2), (4, 2)], got)
+sys.argv = ["grpo_run.py", "--run", "/nonexistent", "--init-adapter", "x", "--steps", "6", "--cap", "1",
+            "--save-every", "0", "--max-boxes", "3"]
+check("--save-every 0 with more than one box is refused before anything runs", "save-every 0" in (refused(grpo_run.main) or ""))
 check("grpo_capture refuses a --plan naming chat_honesty", bool(refused(lambda: grpo_capture.parse_plan("chat_honesty=5"))))
 check("grpo_capture refuses an empty --plan", bool(refused(lambda: grpo_capture.parse_plan(""))))
 check("grpo_capture reads injection=140,chat_tools=60",

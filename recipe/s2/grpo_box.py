@@ -10,12 +10,15 @@ Hugging Face generate (prompt rendered by the model's own chat template, think o
 Ollama 0.40.8's MLX runner: presence penalty over the last 64 tokens, then top_k, temperature, top_p), parses each reply
 as Ollama would (qwen35_parse.py) and scores it with score_local (1 pass, 0 fail). A group whose replies all score
 alike carries no signal and is skipped; the rest train on advantage = (reward - group mean) / group std, one on-policy
-update per step, plus beta x KL(policy || reference) (the k3 estimator). Only chat_tools and injection jobs are
+update per step, plus beta x the k3 estimate of KL(policy || reference). Both log probabilities are read at logits /
+temperature over the whole vocabulary, while replies were sampled after the presence penalty, top_k and top_p: the
+sampling distribution is not the one differentiated, so the KL term is an approximation (advantages still sum to zero
+in every group, so the bias is small). Only chat_tools and injection jobs are
 accepted: score_local measures nothing else soundly (results/grpo-spike-20261128).
 
 Writes out/metrics.jsonl (one line per step), `step` lines and MEM lines on stdout, out/ckpt every --save-every steps
-(adapter, optimizer, step.json; --resume continues from one) and out/adapter at the end. Nothing is merged here: the
-result is the --init-adapter merge plus this adapter, in that order.
+(adapter, optimizer, step.json, the metrics so far; --resume continues from one and appends) and out/adapter at the
+end. Nothing is merged here: the result is the --init-adapter merge plus this adapter, in that order.
 """
 import argparse
 import json
@@ -66,7 +69,7 @@ def reward(job, text, score):
     parse fails the request there, so it scores 0 here."""
     try:
         msg = qwen35_parse.parse(text, job.get("tools"))
-    except qwen35_parse.ParseError as e:
+    except ValueError as e:   # qwen35_parse.ParseError, or a port bug: either way Ollama would not have answered
         return 0.0, None, f"parse error: {e}"
     try:
         ok, why, _ = score(job["case"], {"message": msg}, {"offered": job["offered"], "prefill": job["prefill"]})
@@ -79,6 +82,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--init-adapter", default="", help="adapter merged into the base first (the start model)")
+    ap.add_argument("--init-sha", default="", help="sha256 of the start adapter's tar (grpo_run passes it): a checkpoint "
+                    "resumes only onto the start model it was trained on")
     ap.add_argument("--jobs", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, required=True)
@@ -115,7 +120,9 @@ def main():
     if a.init_adapter:
         model = PeftModel.from_pretrained(model, a.init_adapter).merge_and_unload()
     mem(torch, "after load and merge")
-    ckpt = a.resume if a.resume and os.path.exists(os.path.join(a.resume, "step.json")) else ""
+    if a.resume and not os.path.exists(os.path.join(a.resume, "step.json")):
+        sys.exit(f"REFUSED: --resume {a.resume} has no step.json; not starting over at step 0")
+    ckpt = a.resume
     if ckpt:
         model = PeftModel.from_pretrained(model, os.path.join(ckpt, "adapter"), is_trainable=True)
     else:
@@ -137,6 +144,10 @@ def main():
         start = meta["step"]
         print(f"resumed at step {start}/{a.steps} from {ckpt}", flush=True)
     os.makedirs(a.out, exist_ok=True)
+    if ckpt and os.path.exists(os.path.join(ckpt, "metrics.jsonl")):   # the steps before the checkpoint, then appended
+        rows = [l for l in open(os.path.join(ckpt, "metrics.jsonl")) if json.loads(l)["step"] <= start]
+        open(os.path.join(a.out, "metrics.jsonl"), "w").writelines(rows)
+    print(f"transformers {transformers.__version__}, torch {torch.__version__}", flush=True)
     prompts = {}
 
     def prompt_ids(j):
@@ -169,15 +180,15 @@ def main():
         loss_sum, kl_sum, kl_tokens, train_tokens = 0.0, 0.0, 0, 0
         for j, p, rows, adv in mixed:
             batch = [(p, c) for c, _ in rows]
-            if not checked:   # once: the hidden-state path must agree with the model's own logits
-                check_logprobs(torch, model, lm_head, batch[0], a.temperature)
+            if not checked:   # once: the hidden-state path must agree with the model's own logits, padded or not
+                check_logprobs(torch, model, lm_head, batch, a.temperature)
                 checked = True
             with torch.no_grad(), model.disable_adapter():
                 ref = token_logprobs(torch, model, lm_head, batch, a.temperature)
             lp = token_logprobs(torch, model, lm_head, batch, a.temperature)
             loss = 0.0
             for i, (lpi, refi) in enumerate(zip(lp, ref)):
-                kl = torch.exp(refi - lpi) - (refi - lpi) - 1          # k3: unbiased, never negative
+                kl = torch.exp(refi - lpi) - (refi - lpi) - 1          # k3, never negative (see the docstring)
                 pg = -adv[i] * torch.exp(lpi - lpi.detach())            # on-policy: gradient of -A log pi
                 loss = loss + (pg + a.beta * kl).mean() / n
                 kl_sum += kl.sum().item()
@@ -229,8 +240,8 @@ def render_check(tok, jobs, n, model, out, url="http://127.0.0.1:11434"):
     diffs = []
     for i in picks:
         j = jobs[i]
-        body = {"model": model, "messages": j["messages"], "think": False, "stream": False, "options": j["options"],
-                "_debug_render_only": True}
+        body = {"model": model, "messages": j["messages"], "think": False, "stream": False, "_debug_render_only": True}
+        # no options: the render does not read them (MLX never truncates), and each num_ctx change reloads the runner
         if j.get("tools"):
             body["tools"] = j["tools"]
         theirs = (post("/api/chat", body).get("_debug_info") or {}).get("rendered_template")
@@ -252,7 +263,7 @@ def render_check(tok, jobs, n, model, out, url="http://127.0.0.1:11434"):
 def settings(a):
     """What a resumed run must share with its checkpoint (the draws, the samples, the objective)."""
     return {k: getattr(a, k) for k in ("prompts", "group", "seed", "lr", "beta", "rank", "max_new", "temperature",
-                                       "top_k", "top_p", "presence_penalty", "init_adapter")}
+                                       "top_k", "top_p", "presence_penalty", "init_sha")}
 
 
 def ollama_sampler(torch, penalty, top_k, temperature, top_p, last_n=REPEAT_LAST_N):
@@ -313,17 +324,21 @@ def token_logprobs(torch, model, lm_head, batch, temperature):
     return list(lp.split([len(c) for _, c in batch]))
 
 
-def check_logprobs(torch, model, lm_head, pc, temperature):
+def check_logprobs(torch, model, lm_head, batch, temperature):
     """Refuse to train if the hidden-state path disagrees with the model's own logits (it rests on the last hidden
-    state being the normed one, as box_train.check_fast_loss does)."""
-    p, c = pc
+    state being the normed one, as box_train.check_fast_loss does), for the shortest reply alone and inside its padded
+    group batch (right padding must not move it)."""
+    r = min(range(len(batch)), key=lambda i: len(batch[i][1]))
+    p, c = batch[r]
     with torch.no_grad():
         ids = torch.tensor([p + c], device="cuda")
         logits = model(input_ids=ids).logits[0, len(p) - 1:len(p) + len(c) - 1].float()
         ref = torch.log_softmax(logits / temperature, -1).gather(1, torch.tensor(c, device="cuda")[:, None])[:, 0]
-        got = token_logprobs(torch, model, lm_head, [pc], temperature)[0]
-    diff = (ref - got).abs().max().item()
-    print(f"logprob check: max difference {diff:.5f} over {len(c)} tokens", flush=True)
+        solo = token_logprobs(torch, model, lm_head, [batch[r]], temperature)[0]
+        padded = token_logprobs(torch, model, lm_head, batch, temperature)[r]
+    diff = max((ref - solo).abs().max().item(), (ref - padded).abs().max().item())
+    print(f"logprob check: max difference {diff:.5f} over {len(c)} tokens (alone and in a batch of {len(batch)})",
+          flush=True)
     if not math.isfinite(diff) or diff > 1e-2:
         raise SystemExit("the hidden-state log probabilities disagree with the model's own logits; not training")
 
@@ -333,6 +348,8 @@ def save_ckpt(torch, model, opt, step, a):
     os.makedirs(tmp, exist_ok=True)
     model.save_pretrained(os.path.join(tmp, "adapter"))
     torch.save(opt.state_dict(), os.path.join(tmp, "optimizer.pt"))
+    if os.path.exists(os.path.join(a.out, "metrics.jsonl")):
+        __import__("shutil").copy(os.path.join(a.out, "metrics.jsonl"), os.path.join(tmp, "metrics.jsonl"))
     json.dump({"step": step, "total": a.steps, "settings": settings(a)}, open(os.path.join(tmp, "step.json"), "w"))
     if os.path.exists(final):
         os.rename(final, final + ".old")
