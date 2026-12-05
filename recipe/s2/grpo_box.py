@@ -102,6 +102,15 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--render-model", default="render-check", help="this box's Ollama model imported with RENDERER "
                     "qwen3.5: every prompt is its render")
+    ap.add_argument("--rollout", choices=["batched", "serial"], default="batched", help="batched: one generate call "
+                    "for every reply of a step (left padded); serial: one call per job (the 2026-12-05 memory proof)")
+    ap.add_argument("--gen-batch", type=int, default=64, help="most replies in one generate call (halved on an OOM)")
+    ap.add_argument("--padding-tol", type=float, default=0.10, help="largest sampling TV distance the left-padding "
+                    "tripwire accepts (1 or more: report only, for a parity run that measures rewards instead)")
+    ap.add_argument("--holdout", default="", help="file of job ids never drawn for training (one per line)")
+    ap.add_argument("--eval-ids", default="", help="file of job ids to sample --group replies each, scored, no training")
+    ap.add_argument("--eval-before", default="", help="sampler modes to evaluate before training, e.g. serial,batched")
+    ap.add_argument("--eval-after", default="", help="sampler modes to evaluate after the last step")
     a = ap.parse_args()
     import torch
     import transformers
@@ -109,6 +118,13 @@ def main():
     import holdout_local
 
     jobs = load_jobs(a.jobs)
+    a.holdout_ids = read_ids(a.holdout, jobs) if a.holdout else []
+    eval_ids = read_ids(a.eval_ids, jobs) if a.eval_ids else []
+    if (a.eval_before or a.eval_after) and not eval_ids:
+        sys.exit("REFUSED: --eval-before/--eval-after need --eval-ids")
+    pool = [i for i, j in enumerate(jobs) if j["id"] not in set(a.holdout_ids)]
+    if a.steps and not pool:
+        sys.exit("REFUSED: every job is held out; nothing to train on")
     torch.manual_seed(a.seed)
     tok = transformers.AutoTokenizer.from_pretrained(a.model)
     texts = ollama_prompts(tok, jobs, a.render_model, a.out)
@@ -145,7 +161,11 @@ def main():
     if ckpt and os.path.exists(os.path.join(ckpt, "metrics.jsonl")):   # the steps before the checkpoint, then appended
         rows = [l for l in open(os.path.join(ckpt, "metrics.jsonl")) if json.loads(l)["step"] <= start]
         open(os.path.join(a.out, "metrics.jsonl"), "w").writelines(rows)
-    print(f"transformers {transformers.__version__}, torch {torch.__version__}", flush=True)
+    if ckpt and os.path.exists(os.path.join(ckpt, "eval.jsonl")):   # the "before" eval of the box that started the run
+        __import__("shutil").copy(os.path.join(ckpt, "eval.jsonl"), os.path.join(a.out, "eval.jsonl"))
+    import tokenizers
+    print(f"transformers {transformers.__version__}, torch {torch.__version__}, tokenizers {tokenizers.__version__}",
+          flush=True)
     prompts = {}
 
     def prompt_ids(j):
@@ -153,24 +173,61 @@ def main():
             prompts[j] = tok(texts[j], add_special_tokens=False)["input_ids"]
         return prompts[j]
 
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else end_ids[0]
+    padding_checked = []
+
+    def rollouts(idxs, mode, label=""):
+        """Every job in idxs sampled --group times by `mode`, decoded, parsed and scored: (groups, counters)."""
+        ps = [prompt_ids(j) for j in idxs]
+        if mode == "serial":
+            comps_all = []
+            for k, p in enumerate(ps):
+                comps_all.append(sample(torch, model, p, a, end_ids))
+                if label and (k + 1) % 10 == 0:
+                    print(f"{label}: {k + 1} of {len(ps)} jobs", flush=True)
+        else:
+            if not padding_checked and len({len(p) for p in ps}) > 1:   # once, on two real prompts of different length
+                check_left_padding(torch, model, min(ps, key=len), max(ps, key=len), pad_id, a, a.padding_tol)
+                padding_checked.append(True)
+            comps_all = sample_many(torch, model, ps, a, end_ids, pad_id, label)
+        groups, ctr = [], {"gen_tokens": 0, "truncated": 0, "parse_errors": 0}
+        for j, p, comps in zip(idxs, ps, comps_all):
+            rows = []
+            for c in comps:
+                text = tok.decode(c[:-1] if c and c[-1] in end_ids else c, skip_special_tokens=False)
+                r, msg, why = reward(jobs[j], text, holdout_local.score_local)
+                ctr["parse_errors"] += msg is None
+                ctr["truncated"] += not (c and c[-1] in end_ids)
+                ctr["gen_tokens"] += len(c)
+                rows.append((c, r))
+            groups.append((j, p, rows, advantages([r for _, r in rows])))
+        return groups, ctr
+
+    def evaluate(phase, modes):
+        idxs = [next(i for i, j in enumerate(jobs) if j["id"] == x) for x in eval_ids]
+        model.eval()
+        for mi, mode in enumerate(m for m in modes.split(",") if m):
+            torch.manual_seed(a.seed * 1_000_003 + 101 * (phase == "after") + mi)
+            t0 = time.time()
+            groups, ctr = rollouts(idxs, mode, label=f"EVAL {phase} {mode}")
+            with open(os.path.join(a.out, "eval.jsonl"), "a") as f:
+                for j, _, rows, adv in groups:
+                    f.write(json.dumps({"phase": phase, "mode": mode, "id": jobs[j]["id"], "family": jobs[j]["family"],
+                                        "rewards": [r for _, r in rows], "tokens": [len(c) for c, _ in rows]}) + "\n")
+            rs = [r for _, _, rows, _ in groups for _, r in rows]
+            print(f"EVAL {phase} {mode}: pass {statistics.fmean(rs):.4f} over {len(groups)} jobs x {a.group}, mixed "
+                  f"{sum(g[3] is not None for g in groups)}, gen_tokens {ctr['gen_tokens']}, truncated {ctr['truncated']}, "
+                  f"parse_errors {ctr['parse_errors']}, gen_s {time.time() - t0:.1f}", flush=True)
+
+    if a.eval_before and start == 0:
+        evaluate("before", a.eval_before)
     checked = False
     for step in range(start, a.steps):
         t0 = time.time()
         torch.manual_seed(a.seed * 100_003 + step)   # the step's samples follow from (seed, step): a resume redraws them
         model.eval()
-        groups, gen_tokens, truncated, parse_errors = [], 0, 0, 0
-        for j in draws(len(jobs), step, a.prompts, a.seed):
-            p = prompt_ids(j)
-            comps = sample(torch, model, p, a, end_ids)
-            rows = []
-            for c in comps:
-                text = tok.decode(c[:-1] if c and c[-1] in end_ids else c, skip_special_tokens=False)
-                r, msg, why = reward(jobs[j], text, holdout_local.score_local)
-                parse_errors += msg is None
-                truncated += not (c and c[-1] in end_ids)
-                gen_tokens += len(c)
-                rows.append((c, r))
-            groups.append((j, p, rows, advantages([r for _, r in rows])))
+        groups, ctr = rollouts([pool[i] for i in draws(len(pool), step, a.prompts, a.seed)], a.rollout)
+        gen_tokens, truncated, parse_errors = ctr["gen_tokens"], ctr["truncated"], ctr["parse_errors"]
         t_gen = time.time() - t0
         mixed = [g for g in groups if g[3] is not None]
         n = sum(len(g[2]) for g in mixed)
@@ -205,7 +262,8 @@ def main():
              "parse_errors": parse_errors, "train_tokens": train_tokens,
              "prompt_tokens": sum(len(p) for _, p, _, _ in groups),
              "gen_s": round(t_gen, 1), "train_s": round(time.time() - t0 - t_gen, 1), "step_s": round(time.time() - t0, 1),
-             "peak_gb": round(torch.cuda.max_memory_allocated() / g, 2), "reserved_gb": round(torch.cuda.memory_reserved() / g, 2)}
+             "peak_gb": round(torch.cuda.max_memory_allocated() / g, 2), "reserved_gb": round(torch.cuda.memory_reserved() / g, 2),
+             "groups": [[jobs[j]["id"], [r for _, r in rows]] for j, _, rows, _ in groups]}
         with open(os.path.join(a.out, "metrics.jsonl"), "a") as f:
             f.write(json.dumps(m) + "\n")
         print("step {step}/{total} reward {reward} mixed {mixed}/{prompts} loss {loss} kl {kl} gen_tokens {gen_tokens} "
@@ -213,6 +271,8 @@ def main():
               flush=True)
         if a.save_every and (step + 1) % a.save_every == 0 and step + 1 < a.steps:
             save_ckpt(torch, model, opt, step + 1, a)
+    if a.eval_after:
+        evaluate("after", a.eval_after)
     model.save_pretrained(os.path.join(a.out, "adapter"))
     print("ADAPTER DONE", flush=True)
     print("GRPO DONE", flush=True)
@@ -273,7 +333,7 @@ def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
 def settings(a):
     """What a resumed run must share with its checkpoint (the draws, the samples, the objective)."""
     return {k: getattr(a, k) for k in ("prompts", "group", "seed", "lr", "beta", "rank", "max_new", "temperature",
-                                       "top_k", "top_p", "presence_penalty", "init_sha")}
+                                       "top_k", "top_p", "presence_penalty", "init_sha", "rollout", "holdout_ids")}
 
 
 def ollama_sampler(torch, penalty, top_k, temperature, top_p, last_n=REPEAT_LAST_N):
@@ -313,6 +373,112 @@ def sample(torch, model, prompt, a, end_ids):
         cut = next((i + 1 for i, t in enumerate(row) if t in end_ids), len(row))
         comps.append(row[:cut])
     return comps
+
+
+def sample_batch(torch, model, prompts, a, end_ids, pad_id):
+    """`a.group` replies to each prompt from ONE generate call: every prompt repeated --group times, left padded with
+    an attention mask (Qwen 3.5's linear-attention layers zero padded positions, apply_mask_to_padding_states), the same
+    Ollama-order sampler. Returns one list of completions per prompt, each cut at its first end token."""
+    from transformers import GenerationConfig, LogitsProcessorList
+    seqs = [p for p in prompts for _ in range(a.group)]
+    width = max(len(p) for p in seqs)
+    dev = getattr(model, "device", "cuda")
+    ids = torch.full((len(seqs), width), pad_id, dtype=torch.long, device=dev)
+    mask = torch.zeros((len(seqs), width), dtype=torch.long, device=dev)
+    for r, p in enumerate(seqs):
+        ids[r, width - len(p):] = torch.tensor(p, device=dev)
+        mask[r, width - len(p):] = 1
+    gc = GenerationConfig(do_sample=True, temperature=1.0, top_k=0, top_p=1.0, min_p=None, repetition_penalty=1.0,
+                          max_new_tokens=a.max_new, eos_token_id=end_ids, pad_token_id=end_ids[0])
+    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
+    with torch.no_grad():
+        out = model.generate(input_ids=ids, attention_mask=mask, generation_config=gc,
+                             logits_processor=LogitsProcessorList([proc]))
+    comps = []
+    for row in out[:, width:].tolist():
+        cut = next((i + 1 for i, t in enumerate(row) if t in end_ids), len(row))
+        comps.append(row[:cut])
+    return [comps[k * a.group:(k + 1) * a.group] for k in range(len(prompts))]
+
+
+MARGIN = 0.5   # nats: a top-1 lead under this can flip on rounding alone (the parity box moved tail log probs 0.129)
+
+
+def check_left_padding(torch, model, short, long, pad_id, a, tol=0.10, steps=16):
+    """A tripwire for broken padding (a mask that no longer reaches the linear-attention layers, a decode cache seeded
+    from pads, a library change). Greedy-decodes `steps` tokens of `short` alone and left padded beside `long` (generate's
+    own prefill and decode paths) and compares, at every step until the two greedy paths part, the next-token SAMPLING
+    distribution through the Ollama-order sampler. Refuses when the largest total variation distance is over `tol`, or
+    when the greedy tokens part at a step whose solo top-1 lead was over MARGIN (a clear choice changed). Rounding alone
+    moves raw log probabilities (fla's chunked kernels see other chunk boundaries under left padding: the far-tail top-50
+    log probabilities moved by up to 0.129 on the 2026-12-05 parity box), so the reward-level parity run (serial against
+    batched on the same jobs) is the proof; this only catches breakage. Returns (max TV, steps compared)."""
+    from transformers import GenerationConfig
+    dev = getattr(model, "device", "cuda")
+    width = len(long)
+    ids = torch.full((2, width), pad_id, dtype=torch.long, device=dev)
+    mask = torch.zeros((2, width), dtype=torch.long, device=dev)
+    for r, p in enumerate((short, long)):
+        ids[r, width - len(p):] = torch.tensor(p, device=dev)
+        mask[r, width - len(p):] = 1
+    gc = GenerationConfig(do_sample=False, max_new_tokens=steps, min_new_tokens=steps, output_scores=True,
+                          return_dict_in_generate=True, pad_token_id=pad_id, eos_token_id=None)
+    with torch.no_grad():
+        solo = model.generate(input_ids=ids[:1, width - len(short):], attention_mask=mask[:1, width - len(short):],
+                              generation_config=gc)
+        both = model.generate(input_ids=ids, attention_mask=mask, generation_config=gc)
+    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
+    seq_s, seq_b = solo.sequences[0, len(short):].tolist(), both.sequences[0, width:].tolist()
+    worst, compared, verdict = 0.0, 0, None
+    for t in range(min(len(solo.scores), len(both.scores))):
+        hist = torch.tensor([short + seq_s[:t]], device=dev)
+        ls, lb = solo.scores[t][0].float(), both.scores[t][0].float()
+        tv = 0.5 * (proc(hist, ls[None])[0].exp() - proc(hist, lb[None])[0].exp()).abs().sum().item()
+        worst, compared = max(worst, tv), t + 1
+        if seq_s[t] != seq_b[t]:
+            top2 = torch.log_softmax(ls, -1).topk(2).values
+            if (top2[0] - top2[1]).item() > MARGIN:
+                verdict = f"the greedy token changed at step {t + 1} with a solo lead of {(top2[0] - top2[1]).item():.3f} nats"
+            break
+    print(f"left-padding check: max sampling TV {worst:.5f} over {compared} decode steps, greedy paths "
+          f"{'agree' if seq_s[:compared] == seq_b[:compared] else 'part at step %d' % compared} "
+          f"({len(short)} tokens padded to {width})", flush=True)
+    if tol < 1 and (worst > tol or verdict):
+        raise SystemExit(f"REFUSED: left padding moves rollouts (max TV {worst:.4f} vs tolerance {tol}"
+                         + (f"; {verdict}" if verdict else "") + "); use --rollout serial")
+    return worst, compared
+
+
+def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):
+    """sample_batch over chunks of at most --gen-batch replies; an out-of-memory call halves the chunk and retries."""
+    out, k = [], 0
+    per = getattr(a, "_gen_per", None) or max(1, a.gen_batch // a.group)   # an OOM's smaller size is kept for later calls
+    while k < len(prompts):
+        chunk = prompts[k:k + per]
+        try:
+            out += sample_batch(torch, model, chunk, a, end_ids, pad_id)
+        except torch.cuda.OutOfMemoryError:
+            if per == 1:
+                raise
+            per = max(1, per // 2)
+            a._gen_per = per
+            torch.cuda.empty_cache()
+            print(f"GEN OOM: retrying at {per} prompts ({per * a.group} replies) per call", flush=True)
+            continue
+        k += len(chunk)
+        if label:
+            print(f"{label}: {k} of {len(prompts)} jobs", flush=True)
+    return out
+
+
+def read_ids(path, jobs):
+    """Job ids from a file (one per line), each one a job in the jobs file; refuses an unknown id."""
+    ids = [l.strip() for l in open(path) if l.strip()]
+    known = {j["id"] for j in jobs}
+    bad = [x for x in ids if x not in known]
+    if bad:
+        raise SystemExit(f"REFUSED: {path} names {len(bad)} ids not in the jobs file ({bad[:3]})")
+    return ids
 
 
 def token_logprobs(torch, model, lm_head, batch, temperature):
@@ -358,8 +524,9 @@ def save_ckpt(torch, model, opt, step, a):
     os.makedirs(tmp, exist_ok=True)
     model.save_pretrained(os.path.join(tmp, "adapter"))
     torch.save(opt.state_dict(), os.path.join(tmp, "optimizer.pt"))
-    if os.path.exists(os.path.join(a.out, "metrics.jsonl")):
-        __import__("shutil").copy(os.path.join(a.out, "metrics.jsonl"), os.path.join(tmp, "metrics.jsonl"))
+    for name in ("metrics.jsonl", "eval.jsonl"):
+        if os.path.exists(os.path.join(a.out, name)):
+            __import__("shutil").copy(os.path.join(a.out, name), os.path.join(tmp, name))
     json.dump({"step": step, "total": a.steps, "settings": settings(a)}, open(os.path.join(tmp, "step.json"), "w"))
     if os.path.exists(final):
         os.rename(final, final + ".old")

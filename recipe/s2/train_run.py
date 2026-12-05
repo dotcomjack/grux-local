@@ -257,6 +257,14 @@ def train(box, a, run_dir):
         code, out = box.sh("cd /workspace && mkdir -p out && tar xf adapter.tar -C out && ls out/adapter", timeout=300)
         log(f"adapter already out: merge only ({out[-80:]})", run_dir)
         cmd = f"{ALLOC} python box_train.py --model /workspace/base --data train.jsonl --out out --merge-only out/adapter"
+        if getattr(a, "init_adapter", ""):   # a GRPO adapter: its start adapter goes into the base first
+            box.put(a.init_adapter, "/workspace/init.tar")
+            code, out = box.sh("cd /workspace && mkdir -p init && tar xf init.tar -C init && ls init/adapter", timeout=300)
+            if code != 0:
+                log(f"start adapter unpack failed: {out[-200:]}", run_dir)
+                return False
+            cmd += " --init-adapter init/adapter"
+            log(f"stacked merge: {cmd.split('python ', 1)[1]}", run_dir)
     else:
         resume = ""
         if os.path.exists(ckpt_tar):
@@ -528,6 +536,43 @@ def box_loop(a, run_dir, tag, base_tag, spent, box=None, meter=None, waiter=None
     return status, spent
 
 
+def file_sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def init_adapter_conflict(run_dir, init_adapter):
+    """None, or why --init-adapter may not run: it only stacks under an adapter already out (<run>/adapter.tar, merge
+    and score; never training), the file must exist, and a run dir scored under one start adapter never scores under
+    another (a manifest naming another sha)."""
+    if not os.path.exists(os.path.join(run_dir, "adapter.tar")):
+        return f"--init-adapter needs {run_dir}/adapter.tar (it stacks under an adapter that is already out)"
+    if not os.path.exists(init_adapter):
+        return f"--init-adapter {init_adapter} does not exist"
+    return stack_conflict(run_dir, file_sha(init_adapter))
+
+
+def stack_conflict(run_dir, init_sha):
+    """None, or why this launch would merge a different model than the run dir already holds: its manifest's
+    init_adapter_sha (None: no start adapter) must equal this launch's. Scoring skips cases already scored, so a
+    relaunch that merged another model would leave one results dir holding two models."""
+    p = os.path.join(run_dir, "manifest.json")
+    if not os.path.exists(p):
+        return None
+    try:
+        had = json.load(open(p)).get("init_adapter_sha")
+    except (OSError, ValueError) as e:
+        return f"{p} unreadable ({type(e).__name__}); which model the run dir holds is unknown"
+    if had != init_sha:
+        return (f"{run_dir} was merged with start adapter {str(had)[:12]}, this launch says {str(init_sha)[:12]} "
+                "(None: no start adapter): score into a new run dir")
+    return None
+
+
 def seed_conflict(run_dir, seed):
     """None, or why a launch into run_dir under `seed` must stop: the run dir already holds a manifest, a checkpoint
     or an adapter made under another seed (a manifest from before --seed, 2026-11-28, ran at 7). Checked here at $0;
@@ -583,6 +628,8 @@ def main():
     ap.add_argument("--charter", default="", help="swing charter file the meter checks before a GPU box")
     ap.add_argument("--owner", default="grux", help="grux.factory owner label on every box")
     ap.add_argument("--data-scan-vocab", default="", help="identity vocabulary files for s2/data_scan.py (colon list)")
+    ap.add_argument("--init-adapter", default="", help="adapter.tar merged into the base before the run's own adapter.tar "
+                    "(scoring a GRPO result: the start adapter, then the GRPO adapter); needs <run>/adapter.tar")
     ap.set_defaults(pull=False)
     a = ap.parse_args()
     tier = HF_TIER.get(a.model)   # held-out local only for a Grux tier (one_box): its window is the tier's Mac
@@ -592,6 +639,12 @@ def main():
     a.data = os.path.abspath(a.data)
     size = a.model.split("-")[-1].lower()
     tag, base_tag = a.tag or f"grux-qwen35-{size}", f"base-qwen35-{size}"
+    if a.init_adapter:
+        a.init_adapter = os.path.abspath(a.init_adapter)
+    why = init_adapter_conflict(run_dir, a.init_adapter) if a.init_adapter else stack_conflict(run_dir, None)
+    if why:   # every launch: a run dir scored stacked never rescored bare, nor a bare one stacked
+        log("STOP: " + why, run_dir)
+        sys.exit(8)
     why = seed_conflict(run_dir, a.seed)
     if why:   # before the manifest is rewritten: a relaunch must not relabel a run, nor merge one seed under another.
         # "STOP:" is what grux-round-watch.py reads as final (paged once, never relaunched); status.json is left as
@@ -599,6 +652,7 @@ def main():
         log("STOP: seed refused: " + why, run_dir)
         sys.exit(9)
     json.dump({**vars(a), "tag": tag, "base_tag": base_tag,
+               "init_adapter_sha": file_sha(a.init_adapter) if a.init_adapter else None,
                "holdout_sha": "1623e0e7", "think": suite.THINK, "local_window": LOCAL_WINDOW.get(tier),
                "train_rows": sum(1 for _ in open(a.data))}, open(os.path.join(run_dir, "manifest.json"), "w"), indent=1)
     if a.until == "all":   # scoring runs on this machine against the box: prove every set builds before paying

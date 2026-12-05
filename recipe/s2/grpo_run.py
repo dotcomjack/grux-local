@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -27,6 +28,21 @@ import train_local  # noqa: E402
 from eval_run import BOX_EXTRA, PRICE, log  # noqa: E402
 
 SOUND = ("chat_tools", "injection")
+# The library versions every GRPO measurement was taken on (capture, memory proof, parity boxes, 2026-12-05 boot lines:
+# torch 2.11.0+cu128, transformers 5.26.0, peft 0.22.0, triton 3.9.0, fla 0.6.1). train_box.BOOT upgrades to whatever is
+# newest; a release between the parity run and a training run would void the parity proof, so GRPO boxes pin them.
+PINS = (("'transformers>=4.57' peft", "'transformers==5.26.0' 'peft==0.22.0'"),
+        ("--break-system-packages flash-linear-attention", "--break-system-packages 'flash-linear-attention==0.6.1'"),
+        ("'triton>=3.7.1'", "'triton==3.9.0'"))
+
+
+def pinned_boot(boot):
+    """train_box.BOOT with PINS applied; refuses if any pin no longer finds its text (BOOT changed under it)."""
+    for old, new in PINS:
+        if boot.count(old) != 1:
+            raise SystemExit(f"REFUSED: train_box.BOOT no longer holds {old!r}; update grpo_run.PINS")
+        boot = boot.replace(old, new)
+    return boot
 SHOWN = "gruxai.com/grux/grux-local:4b"   # train_run.SHIPPED_NAME of the 4B: what ABOUT_YOU names on a user's Mac
 SCORER = ["suite.py", "local_turn.py", "s2/rules.py", "s2/holdout.py", "s2/holdout_v2.py", "s2/holdout_local.py"]
 CODE = ["s2/grpo_box.py", "s2/qwen35_parse.py"] + SCORER
@@ -69,6 +85,25 @@ def build_jobs(cases, families=SOUND, counts=None):
     return out
 
 
+def ids_conflict(jobs_path, a):
+    """None, or why --holdout / --eval-ids cannot run: an id not in the jobs file, or a trained run evaluated after
+    training on jobs it was not kept from (a held-out reading of training jobs)."""
+    if not (getattr(a, "holdout", "") or getattr(a, "eval_ids", "")):
+        return None
+    known = {json.loads(l).get("id") for l in open(jobs_path) if l.strip()}
+    sets = {}
+    for k in ("holdout", "eval_ids"):
+        path = getattr(a, k, "")
+        if path:
+            sets[k] = [x.strip() for x in open(path) if x.strip()]
+            bad = [x for x in sets[k] if x not in known]
+            if bad:
+                return f"--{k.replace('_', '-')} names {len(bad)} ids not in {jobs_path} ({bad[:3]})"
+    if getattr(a, "eval_after", "") and a.steps and not set(sets.get("eval_ids", [])) <= set(sets.get("holdout", [])):
+        return "--eval-after on a trained run needs every --eval-ids job in --holdout (else it reads training jobs)"
+    return None
+
+
 def jobs_families(path):
     return {json.loads(l)["family"] for l in open(path) if l.strip()}
 
@@ -81,7 +116,8 @@ def sha(path):
     return h.hexdigest()
 
 
-TRAIN_SETTINGS = ("model", "prompts", "group", "lr", "beta", "rank", "max_new", "seed", "families", "save_every")
+TRAIN_SETTINGS = ("model", "prompts", "group", "lr", "beta", "rank", "max_new", "seed", "families", "save_every",
+                  "rollout", "holdout_sha")
 STALL_S = 20 * 60   # the trainer's log has not changed for this long: it is hung, not slow
 
 
@@ -89,7 +125,11 @@ def box_args(a, resume):
     return (f"--model /workspace/base --init-adapter /workspace/init/adapter --init-sha {a.init_adapter_sha} "
             f"--jobs jobs.jsonl --out out "
             f"--steps {a.steps} --prompts {a.prompts} --group {a.group} --lr {a.lr} --beta {a.beta} --rank {a.rank} "
-            f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed}" + (" --resume resume/ckpt" if resume else ""))
+            f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed} --rollout {a.rollout} "
+            f"--gen-batch {a.gen_batch} --padding-tol {a.padding_tol}"
+            + (" --holdout holdout.txt" if a.holdout else "") + (" --eval-ids eval-ids.txt" if a.eval_ids else "")
+            + (f" --eval-before {a.eval_before}" if a.eval_before else "")
+            + (f" --eval-after {a.eval_after}" if a.eval_after else "") + (" --resume resume/ckpt" if resume else ""))
 
 
 def run_conflict(old, a):
@@ -104,21 +144,34 @@ def run_conflict(old, a):
     return ("this run dir was started with other settings: " + "; ".join(bad)) if bad else None
 
 
-def merge_metrics(path, new_path):
-    """The run's metrics.jsonl, one line per step: rows already here, then each box's, the later box winning a step."""
+def merge_metrics(path, new_path, key=lambda r: r["step"]):
+    """The run's metrics.jsonl, one line per step (eval.jsonl: per phase, sampler and job): rows already here, then
+    each box's, the later box winning a key."""
     rows = {}
     for p in (path, new_path):
         if os.path.exists(p):
             for line in open(p):
                 try:
                     r = json.loads(line)
-                    rows[r["step"]] = r
-                except (ValueError, KeyError):
+                    rows[key(r)] = r
+                except (ValueError, KeyError, TypeError):
                     pass
     with open(path + ".tmp", "w") as f:
         for k in sorted(rows):
             f.write(json.dumps(rows[k]) + "\n")
     os.replace(path + ".tmp", path)
+
+
+def code_provenance(shas):
+    """{head, dirty, files, files_sha}: git HEAD, the uploaded files with uncommitted changes, each file's sha256, and
+    one sha over all of them, so a run proves which code it ran."""
+    import hashlib
+    recipe = os.path.dirname(HERE)
+    git = lambda *x: subprocess.run(["git", "-C", recipe, *x], capture_output=True, text=True).stdout.strip()
+    dirty = [rel for rel in shas if git("status", "--porcelain", "--", rel)]
+    allsha = hashlib.sha256("".join(f"{k}:{v}\n" for k, v in sorted(shas.items())).encode()).hexdigest()[:16]
+    return {"head": git("rev-parse", "--short", "HEAD") or "unknown", "dirty": dirty, "files": shas,
+            "files_sha": allsha}
 
 
 def spent_so_far(run_dir):
@@ -135,6 +188,9 @@ def pull(box, run_dir, names, rename=None):
             box.get("/workspace/" + name, dest + ".part")
             if name.endswith("metrics.jsonl"):
                 merge_metrics(dest, dest + ".part")
+                os.remove(dest + ".part")
+            elif name.endswith("eval.jsonl"):
+                merge_metrics(dest, dest + ".part", key=lambda r: (r["phase"], r["mode"], r["id"]))
                 os.remove(dest + ".part")
             else:
                 os.replace(dest + ".part", dest)
@@ -164,7 +220,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             return False
         try:
             box.sh("mkdir -p /workspace/init", timeout=60)
-            code, out = box.run_long("boot", BOOT, max_s=1800, poll_s=15)
+            code, out = box.run_long("boot", pinned_boot(BOOT), max_s=1800, poll_s=15)
             log(f"boot exit {code}: {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
             if code != 0:
                 return "boot failed", cost()
@@ -172,8 +228,18 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 return "cap", cost()
             box.put(os.path.join(run_dir, "jobs.jsonl"), "/workspace/jobs.jsonl")
             box.put(a.init_adapter, "/workspace/init/adapter.tar")
+            for name, path in (("holdout.txt", a.holdout), ("eval-ids.txt", a.eval_ids)):
+                if path:
+                    box.put(path, "/workspace/" + name)
+            shas = {}
             for rel in CODE:
-                box.put(os.path.join(os.path.dirname(HERE), rel), "/workspace/" + os.path.basename(rel))
+                path = os.path.join(os.path.dirname(HERE), rel)
+                shas[rel] = sha(path)   # what this box runs, whatever the commit says
+                box.put(path, "/workspace/" + os.path.basename(rel))
+            prov = code_provenance(shas)
+            log(f"code uploaded: HEAD {prov['head']}, {'DIRTY ' + str(prov['dirty']) if prov['dirty'] else 'clean'}, "
+                f"files sha256 {prov['files_sha']}", run_dir)
+            json.dump(prov, open(os.path.join(run_dir, f"code-{log_name['grpo.log'].split('.')[1]}.json"), "w"), indent=1)
             code, _ = box.run_long("base", "python -c \"from huggingface_hub import snapshot_download as s; "
                                    f"s('{a.model}', local_dir='/workspace/base')\" && tar xf init/adapter.tar -C init",
                                    max_s=1800, poll_s=15)
@@ -214,7 +280,9 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 if tail != last_tail:
                     last_tail, changed = tail, time.time()
                 lines = tail.splitlines()
-                steps = [l for l in lines if l.startswith(("step ", "MEM ", "logprob check", "RENDER CHECK", "REFUSED"))]
+                steps = [l for l in lines if l.startswith(("step ", "MEM ", "logprob check", "RENDER CHECK", "REFUSED",
+                                                           "left-padding check", "GEN OOM"))
+                         or (l.startswith("EVAL ") and ": pass " in l)]
                 new = steps[steps.index(last) + 1:] if last in steps else steps[-3:]
                 for l in new:
                     log(f"grpo: {l}", run_dir)
@@ -227,7 +295,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                         pulled = max(ck)
                         json.dump({"step": pulled}, open(ckpt_tar + ".json", "w"))
                         log(f"checkpoint {pulled} out", run_dir)
-                        pull(box, run_dir, ["out/metrics.jsonl"])
+                        pull(box, run_dir, ["out/metrics.jsonl", "out/eval.jsonl"])
                 done = [l for l in lines if l.startswith("EXIT=")]
                 stalled = time.time() - changed >= STALL_S
                 if done or stalled or time.time() >= stop_at:
@@ -237,7 +305,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                     "stopping the trainer", run_dir)
                 box.sh("pkill -f grpo_box.py", timeout=60)
                 time.sleep(5)
-            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json"], log_name)
+            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json", "out/eval.jsonl"], log_name)
             ok = bool(done) and done[-1] == "EXIT=0" and "GRPO DONE" in tail
             if ok:
                 box.sh("cd /workspace/out && tar cf /workspace/adapter.tar adapter", timeout=600)
@@ -250,7 +318,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             gone = box.gone()
             log(f"box lost or step failed: {why}; gone={gone}", run_dir)
             if not gone:
-                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl"], log_name)
+                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/eval.jsonl"], log_name)
             return ("evicted" if gone else "failed: " + why), cost()
 
 
@@ -271,6 +339,13 @@ def main():
     ap.add_argument("--max-new", type=int, default=512)
     ap.add_argument("--save-every", type=int, default=2, help="checkpoint every N steps: a reclaimed box resumes there")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--rollout", choices=["batched", "serial"], default="batched")
+    ap.add_argument("--gen-batch", type=int, default=64)
+    ap.add_argument("--padding-tol", type=float, default=0.10, help="grpo_box's left-padding tripwire (1: report only)")
+    ap.add_argument("--holdout", default="", help="job ids (one per line) never drawn for training")
+    ap.add_argument("--eval-ids", default="", help="job ids (one per line) sampled and scored before/after training")
+    ap.add_argument("--eval-before", default="", help="sampler modes evaluated before training (serial,batched)")
+    ap.add_argument("--eval-after", default="", help="sampler modes evaluated after training")
     ap.add_argument("--prompt-tokens-from", default="", help="an eval_run train_local run of the same requests: each "
                     "job carries Ollama's own prompt token count from it, checked against the trainer's tokenizer")
     ap.add_argument("--gpu", default="H200")
@@ -297,6 +372,10 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
     a.init_adapter = os.path.abspath(a.init_adapter)
     a.init_adapter_sha = sha(a.init_adapter)
+    for k in ("holdout", "eval_ids"):
+        if getattr(a, k):
+            setattr(a, k, os.path.abspath(getattr(a, k)))
+    a.holdout_sha = sha(a.holdout) if a.holdout else None
     jobs_path = os.path.join(run_dir, "jobs.jsonl")
     man_path = os.path.join(run_dir, "manifest.json")
     old = json.load(open(man_path)) if os.path.exists(man_path) else None
@@ -315,6 +394,9 @@ def main():
     if lacking:   # the box's token-count guard must check every job, never 0 of 0
         sys.exit(f"REFUSED: {lacking} jobs in {jobs_path} carry no Ollama prompt token count: start a new run dir "
                  "with --prompt-tokens-from <an eval_run train_local run of the same requests>")
+    why = ids_conflict(jobs_path, a)   # $0, before any box: the box would only find out after boot and render
+    if why:
+        sys.exit("REFUSED: " + why)
     held = jobs_families(jobs_path)   # every launch: a jobs file left by a first launch that stopped early included
     if held != set(families):
         sys.exit(f"REFUSED: {jobs_path} holds {sorted(held)} jobs, --families says {list(families)}")

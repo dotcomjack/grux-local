@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,11 +160,40 @@ with tempfile.TemporaryDirectory() as d:
           "no Ollama prompt token count" in (why or "") and not seen, (why, seen))
     srv.shutdown()
 
+with tempfile.TemporaryDirectory() as d:
+    f = os.path.join(d, "ids.txt")
+    open(f, "w").write("a\nb\n\n")
+    jobs_ab = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    check("read_ids reads one id per line, blank lines skipped", gb.read_ids(f, jobs_ab) == ["a", "b"])
+    open(f, "w").write("a\nzz\n")
+    check("read_ids refuses an id the jobs file does not hold",
+          "not in the jobs file" in (refused(lambda: gb.read_ids(f, jobs_ab)) or ""))
+src_box = open(os.path.join(HERE, "grpo_box.py"), encoding="utf-8").read()
+check("training draws only from the jobs not held out",
+      'pool = [i for i, j in enumerate(jobs) if j["id"] not in set(a.holdout_ids)]' in src_box
+      and "rollouts([pool[i] for i in draws(len(pool), step, a.prompts, a.seed)], a.rollout)" in src_box)
+
 import grpo_run  # noqa: E402
 import grpo_capture  # noqa: E402
+import train_box  # noqa: E402
+pb = grpo_run.pinned_boot(train_box.BOOT)
+check("GRPO boxes boot the library versions the parity runs measured (transformers, peft, fla, triton pinned)",
+      all(x in pb for x in ("'transformers==5.26.0'", "'peft==0.22.0'", "'flash-linear-attention==0.6.1'",
+                            "'triton==3.9.0'")) and "'transformers>=4.57'" not in pb)
+check("grpo_run's box boots the pinned BOOT, never the bare one",
+      'box.run_long("boot", pinned_boot(BOOT)' in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read()
+      and 'box.run_long("boot", BOOT' not in open(os.path.join(HERE, "grpo_run.py"), encoding="utf-8").read())
+prov = grpo_run.code_provenance({rel: grpo_run.sha(os.path.join(RECIPE, rel)) for rel in grpo_run.CODE})
+check("code provenance names git HEAD, every uploaded file's sha256 and which of them are uncommitted",
+      len(prov["head"]) >= 7 and set(prov["files"]) == set(grpo_run.CODE) and isinstance(prov["dirty"], list)
+      and prov == grpo_run.code_provenance(prov["files"]), prov["head"])
+check("the box logs that provenance at upload", "code_provenance(shas)" in open(os.path.join(HERE, "grpo_run.py"),
+                                                                              encoding="utf-8").read())
+check("pinned_boot refuses a BOOT it cannot pin", "update grpo_run.PINS" in (refused(lambda: grpo_run.pinned_boot("x")) or ""))
 check("grpo_run.build_jobs refuses chat_plain", bool(refused(lambda: grpo_run.build_jobs([], families=("chat_plain",)))))
 base = {k: v for k, v in zip(grpo_run.TRAIN_SETTINGS, ["Qwen/Qwen3.5-4B", 8, 8, 2e-5, 0.04, 16, 512, 7,
-                                                        "chat_tools,injection", 2])}
+                                                        "chat_tools,injection", 2, "batched", None])}
+check("TRAIN_SETTINGS and the test's values line up", len(base) == len(grpo_run.TRAIN_SETTINGS) == 12, base)
 old = dict(base, init_adapter_sha="a" * 64, steps=6, cap=13)
 now = types.SimpleNamespace(**dict(base, init_adapter_sha="a" * 64, steps=200, cap=90))
 check("run_conflict: a relaunch with more steps and a bigger cap resumes", grpo_run.run_conflict(old, now) is None)
@@ -173,7 +203,8 @@ check("run_conflict: another start adapter is refused (a checkpoint never resume
                           or ""))
 check("run_conflict: another lr, group or family set is refused",
       all(grpo_run.run_conflict(old, types.SimpleNamespace(**dict(vars(now), **{k: v}))) for k, v in
-          (("lr", 1e-4), ("group", 4), ("families", "injection"))))
+          (("lr", 1e-4), ("group", 4), ("families", "injection"), ("rollout", "serial"),
+           ("holdout_sha", "c" * 64))))
 with tempfile.TemporaryDirectory() as d:
     mp, np_ = os.path.join(d, "m.jsonl"), os.path.join(d, "n.jsonl")
     open(mp, "w").write("".join(json.dumps({"step": k, "box": 1}) + "\n" for k in (1, 2, 3)))
@@ -182,6 +213,35 @@ with tempfile.TemporaryDirectory() as d:
     got = [(r["step"], r["box"]) for r in map(json.loads, open(mp))]
     check("metrics merge by step: an evicted box's steps stay, the resumed box's later copy of a step wins",
           got == [(1, 1), (2, 1), (3, 2), (4, 2)], got)
+    ep, en = os.path.join(d, "e.jsonl"), os.path.join(d, "f.jsonl")
+    open(ep, "w").write(json.dumps({"phase": "before", "mode": "batched", "id": "a", "box": 1}) + "\n")
+    open(en, "w").write(json.dumps({"phase": "after", "mode": "batched", "id": "a", "box": 2}) + "\n")
+    grpo_run.merge_metrics(ep, en, key=lambda r: (r["phase"], r["mode"], r["id"]))
+    got = sorted((r["phase"], r["box"]) for r in map(json.loads, open(ep)))
+    check("eval merge keeps the first box's before rows beside the resumed box's after rows",
+          got == [("after", 2), ("before", 1)], got)
+
+    class FakeBox:
+        def get(self, remote, local):
+            open(local, "w").write(json.dumps({"phase": "after", "mode": "batched", "id": "b", "box": 3}) + "\n")
+    grpo_run.log = lambda *x, **k: None
+    grpo_run.pull(FakeBox(), d, ["out/eval.jsonl"], {"out/eval.jsonl": "e.jsonl"})
+    got = sorted((r["phase"], r["id"]) for r in map(json.loads, open(ep)))
+    check("pull merges a box's eval.jsonl into the run's by key, never replacing it",
+          got == [("after", "a"), ("after", "b"), ("before", "a")], got)
+    jp, hp, ip = os.path.join(d, "jobs.jsonl"), os.path.join(d, "hold.txt"), os.path.join(d, "ev.txt")
+    open(jp, "w").write("".join(json.dumps({"id": x}) + "\n" for x in ("a", "b", "c")))
+    open(hp, "w").write("a\nb\n")
+    open(ip, "w").write("a\n")
+    ns = lambda **k: types.SimpleNamespace(**dict(dict(holdout=hp, eval_ids=ip, eval_after="batched", steps=30), **k))
+    check("ids_conflict: held-out eval of held-out jobs is fine", grpo_run.ids_conflict(jp, ns()) is None)
+    open(ip, "w").write("a\nc\n")
+    check("ids_conflict: evaluating after training on a job the run trained on is refused",
+          "needs every --eval-ids job in --holdout" in (grpo_run.ids_conflict(jp, ns()) or ""))
+    check("ids_conflict: a parity box (no training) may evaluate any job", grpo_run.ids_conflict(jp, ns(steps=0)) is None)
+    open(ip, "w").write("a\nzz\n")
+    check("ids_conflict: an id not in the jobs file is refused at $0",
+          "not in" in (grpo_run.ids_conflict(jp, ns(steps=0)) or ""))
 sys.argv = ["grpo_run.py", "--run", "/nonexistent", "--init-adapter", "x", "--steps", "6", "--cap", "1",
             "--save-every", "0", "--max-boxes", "3"]
 check("--save-every 0 with more than one box is refused before anything runs", "save-every 0" in (refused(grpo_run.main) or ""))
@@ -203,6 +263,24 @@ with tempfile.TemporaryDirectory() as d:
           "holds ['chat_tools'] jobs" in (why or ""), why)
 check("grpo_capture refuses a --plan naming chat_honesty", bool(refused(lambda: grpo_capture.parse_plan("chat_honesty=5"))))
 check("grpo_capture refuses an empty --plan", bool(refused(lambda: grpo_capture.parse_plan(""))))
+if os.environ.get("GRUX_SRC_V3"):
+    import train_local as tl0
+    case0 = next(c for c in tl0.sent(tl0.cases()) if c["family"] == "injection")
+
+    class FakeClient:
+        def __init__(self):
+            self.paths = []
+
+        def post(self, path, body, timeout=0):
+            self.paths.append((path, bool(body.get("_debug_render_only"))))
+            return {"message": {"role": "assistant", "content": "ok"}}
+    fc = FakeClient()
+    rows = grpo_capture.capture_job(fc, case0, 2, time.time() + 60, chat_only=True)
+    check("capture --chat-only sends only /api/chat samples (no render, no raw generate), one per pass, seeds 7 and 8",
+          fc.paths == [("/api/chat", False)] * 2 and [r["seed"] for r in rows] == [7, 8], fc.paths)
+    src_cap = open(os.path.join(HERE, "grpo_capture.py"), encoding="utf-8").read()
+    check("capture --quantize none imports with no --quantize flag (the merge's bf16 weights)",
+          'flag = "" if q == "none" else f" --quantize {q}"' in src_cap)
 check("grpo_capture reads injection=140,chat_tools=60",
       grpo_capture.parse_plan("injection=140, chat_tools=60") == {"injection": 140, "chat_tools": 60})
 check("the box gets the scorer modules and the trainer, nothing else of the recipe",
@@ -210,6 +288,34 @@ check("the box gets the scorer modules and the trainer, nothing else of the reci
           ["grpo_box.py", "qwen35_parse.py", "suite.py", "local_turn.py", "rules.py", "holdout.py", "holdout_v2.py",
            "holdout_local.py"]) and all(os.path.exists(os.path.join(RECIPE, x)) for x in grpo_run.CODE))
 
+if os.environ.get("GRUX_SRC_V3"):
+    import train_run as tr
+    with tempfile.TemporaryDirectory() as d:
+        init = os.path.join(d, "init.tar")
+        open(init, "wb").write(b"rft")
+        check("train_run --init-adapter needs <run>/adapter.tar (it never trains a stacked adapter)",
+              "needs" in (tr.init_adapter_conflict(d, init) or ""))
+        open(os.path.join(d, "adapter.tar"), "wb").write(b"grpo")
+        check("train_run --init-adapter with an adapter out and no manifest is fine", tr.init_adapter_conflict(d, init) is None)
+        check("train_run --init-adapter refuses a missing file",
+              "does not exist" in (tr.init_adapter_conflict(d, init + ".nope") or ""))
+        json.dump({"init_adapter_sha": tr.file_sha(init)}, open(os.path.join(d, "manifest.json"), "w"))
+        check("train_run --init-adapter: the same start adapter again resumes", tr.init_adapter_conflict(d, init) is None)
+        other = os.path.join(d, "other.tar")
+        open(other, "wb").write(b"r5")
+        check("train_run --init-adapter: another start adapter in the same run dir is refused",
+              "was merged with start adapter" in (tr.init_adapter_conflict(d, other) or ""))
+        check("train_run without --init-adapter into a run dir merged stacked is refused (one dir, one model)",
+              "was merged with start adapter" in (tr.stack_conflict(d, None) or ""))
+        json.dump({"seed": 7}, open(os.path.join(d, "manifest.json"), "w"))
+        check("train_run --init-adapter into a plain run dir (no start adapter on record) is refused",
+              "was merged with start adapter" in (tr.init_adapter_conflict(d, init) or ""))
+        check("a plain run dir relaunched plain is fine", tr.stack_conflict(d, None) is None)
+    src = open(os.path.join(HERE, "box_train.py"), encoding="utf-8").read()
+    check("box_train merges --init-adapter before the run's own adapter, and only on --merge-only",
+          src.index("PeftModel.from_pretrained(model, a.init_adapter).merge_and_unload()")
+          < src.index("return save_merged(PeftModel.from_pretrained(model, a.merge_only), tok, a)")
+          and "--init-adapter is for --merge-only" in src)
 if os.environ.get("GRUX_SRC_V3"):
     import train_local as tl
     cs = tl.sent(tl.cases())
@@ -259,6 +365,83 @@ if torch is not None:
     check("sampler: penalty, then top_k, then temperature, then top_p (Ollama's order)",
           abs(got[1].item() - (1.0 if want1 >= 0.95 else want1)) < 1e-5 and got[2].item() == 0 and got[3].item() == 0,
           got.tolist())
+    sys.modules.setdefault("transformers", types.SimpleNamespace(GenerationConfig=lambda **k: k,
+                                                                 LogitsProcessorList=list))
+    END, PAD = 90, 91
+
+    class FakeGen:
+        """generate(): appends, per row, the row's first real token + 1, then END. Records what it was given; raises
+        OOM above `oom_above` rows."""
+        device = "cpu"
+
+        def __init__(self, oom_above=10 ** 9):
+            self.calls, self.oom_above = [], oom_above
+
+        def generate(self, input_ids, attention_mask, generation_config, logits_processor):
+            if input_ids.shape[0] > self.oom_above:
+                raise torch.cuda.OutOfMemoryError("fake")
+            self.calls.append((input_ids.clone(), attention_mask.clone()))
+            first = torch.stack([row[m.bool()][0] for row, m in zip(input_ids, attention_mask)])
+            tail = torch.stack([first + 1, torch.full_like(first, END)], 1)
+            return torch.cat([input_ids, tail], 1)
+    a5 = types.SimpleNamespace(group=3, max_new=4, presence_penalty=1.5, top_k=20, temperature=0.5, top_p=0.95,
+                               gen_batch=6)
+    fg = FakeGen()
+    got = gb.sample_batch(torch, fg, [[1, 2, 3], [5]], a5, [END], PAD)
+    ids, mask = fg.calls[0]
+    check("batched rollouts: one generate call, every prompt x group, left padded with a mask over the real tokens",
+          len(fg.calls) == 1 and tuple(ids.shape) == (6, 3) and ids[3].tolist() == [PAD, PAD, 5]
+          and mask[3].tolist() == [0, 0, 1] and mask[0].tolist() == [1, 1, 1], (ids.tolist(), mask.tolist()))
+    check("batched rollouts: completions come back per prompt, cut after the end token",
+          got == [[[2, END]] * 3, [[6, END]] * 3], got)
+    fg = FakeGen(oom_above=3)
+    got = gb.sample_many(torch, fg, [[1], [2], [3], [4]], a5, [END], PAD)
+    check("an out-of-memory generate call halves the chunk and retries; nothing is lost or reordered",
+          [c[0] for c in got] == [[2, END], [3, END], [4, END], [5, END]] and all(c[0].shape[0] <= 3 for c in fg.calls),
+          [tuple(x[0].shape) for x in fg.calls])
+    fg2 = FakeGen(oom_above=3)
+    gb.sample_many(torch, fg2, [[1], [2]], a5, [END], PAD)
+    check("the smaller size after an OOM is kept for later calls (no failed attempt every step)",
+          getattr(a5, "_gen_per", None) == 1 and all(c[0].shape[0] <= 3 for c in fg2.calls))
+
+    class FakeDecoder:
+        """generate(): greedy over 64 tokens. Next-token logits: 4 on (last real token + 1) % 64, 3 on +2, -6 elsewhere.
+        A left-padded row gets `tail` added to tokens 30 and up (rounding-sized, outside the sampler's support) and
+        `shift` added to token 5 (a broken mask)."""
+        device = "cpu"
+
+        def __init__(self, tail=0.0, shift=0.0, second=3.0, nudge=0.0):
+            self.tail, self.shift, self.second, self.nudge = tail, shift, second, nudge
+
+        def generate(self, input_ids, attention_mask, generation_config):
+            seqs, scores = input_ids.clone(), []
+            padded = (attention_mask == 0).any(-1)
+            for _ in range(generation_config["max_new_tokens"]):
+                last = seqs[:, -1]
+                lg = torch.full((seqs.shape[0], 64), -6.0)
+                lg[torch.arange(seqs.shape[0]), (last + 1) % 64] = 4.0
+                lg[torch.arange(seqs.shape[0]), (last + 2) % 64] = self.second
+                lg[padded, (last[padded] + 2) % 64] += self.nudge
+                lg[padded, 30:] += self.tail
+                lg[padded, 5] += self.shift
+                scores.append(lg)
+                seqs = torch.cat([seqs, lg.argmax(-1, keepdim=True)], 1)
+            return types.SimpleNamespace(sequences=seqs, scores=scores)
+    check("left-padding check passes when padding changes nothing (16 decode steps compared)",
+          gb.check_left_padding(torch, FakeDecoder(), [3, 4], [1, 2, 3, 4, 5], PAD, a5) == (0.0, 16))
+    tv, n = gb.check_left_padding(torch, FakeDecoder(tail=0.2), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
+    check("left-padding check tolerates rounding-sized moves of the far tail at every decode step",
+          tv <= 0.10 and n == 16, (tv, n))
+    why = refused(lambda: gb.check_left_padding(torch, FakeDecoder(shift=20.0), [3, 4], [1, 2, 3, 4, 5], PAD, a5))
+    check("left-padding check refuses when padding changes a clear greedy choice (a broken mask)",
+          "left padding moves rollouts" in (why or ""), why)
+    tvr, _ = gb.check_left_padding(torch, FakeDecoder(shift=20.0), [3, 4], [1, 2, 3, 4, 5], PAD, a5, tol=1.0)
+    check("left-padding check at tol 1 only reports (a parity run measures rewards instead)", tvr > 0.5, tvr)
+    why = refused(lambda: gb.check_left_padding(torch, FakeDecoder(shift=6.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5))
+    check("left-padding check refuses a drift over the tolerance at any decode step", "max TV" in (why or ""), why)
+    tv, n = gb.check_left_padding(torch, FakeDecoder(second=3.95, nudge=0.06), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
+    check("a near tie (lead under 0.5 nats) that rounding flips does not refuse a good box", tv <= 0.10 and n == 1,
+          (tv, n))
 else:
     print("SKIP  the sampler check needs torch")
 
