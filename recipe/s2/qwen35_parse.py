@@ -7,7 +7,11 @@ model/parsers/qwen35.go and qwen3coder.go at tag v0.40.8 (commit f580b548), for 
 Qwen3CoderParser. The MLX runner's last chunk is Done with empty content (mlxrunner/pipeline.go decode), and
 Qwen35Parser.eat returns at once on an empty buffer (qwen35.go, content state), so Qwen3CoderParser.Add never sees
 done=true: what it withheld at the end (trailing whitespace, a partial "<tool_call>" prefix and the whitespace before
-it, an unclosed call) is never sent. The reply is that parser run over the whole text without its done flush.
+it, an unclosed call) is never sent. The runner also sends one token per chunk (mlxrunner/pipeline.go decode), and
+<tool_call> and </tool_call> are single added tokens in Qwen 3.5 (ids 248058 and 248059, tokenizer_config.json), so a
+close tag always ends its chunk: qwen3coder.go's TrimLeftFunc after it sees nothing, and whitespace after a call that
+text follows is kept (Ollama's one-step unit test trims it; the server never feeds a reply in one step). The reply is
+that parser run token by token, without its done flush.
 
   parse(raw, tools) -> {"role": "assistant", "content": str, "tool_calls": [{"function": {"index", "name",
                                                                                          "arguments"}}]}
@@ -78,7 +82,7 @@ def split_events(text):
         if TOOL_CLOSE in acc:
             before, after = acc.split(TOOL_CLOSE, 1)
             events.append(("call", before))
-            acc, collecting = lstrip_go(after), False
+            acc, collecting = after, False   # the close tag ends its chunk: the trim after it sees nothing
             continue
         return events   # an unclosed call: held for a close tag that never comes
 
@@ -117,9 +121,9 @@ def _unescape(s):
         e = m.group(1)
         if e[0] == "#":
             n = int(e[2:], 16) if e[1] in "xX" else int(e[1:])
-            if n > 0x10FFFF or not _legal_xml_char(chr(n)):   # Go: "invalid character entity"
+            if n > 0x10FFFF:   # Go: n <= unicode.MaxRune or "invalid character entity"
                 raise ParseError(f"invalid character entity &{e};")
-            return chr(n)
+            return "\ufffd" if 0xD800 <= n <= 0xDFFF else chr(n)   # string(rune(n)); no range check on a reference
         return {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}[e]
     if "&" in _ENTITY.sub("", s):
         raise ParseError("invalid character entity")

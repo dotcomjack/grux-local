@@ -162,6 +162,18 @@ with tempfile.TemporaryDirectory() as d:
 sys.argv = ["grpo_run.py", "--run", "/nonexistent", "--init-adapter", "x", "--steps", "6", "--cap", "1",
             "--save-every", "0", "--max-boxes", "3"]
 check("--save-every 0 with more than one box is refused before anything runs", "save-every 0" in (refused(grpo_run.main) or ""))
+for fam in ("", "chat_plain", "injection,chat_honesty"):
+    sys.argv = ["grpo_run.py", "--run", "/nonexistent", "--init-adapter", "x", "--steps", "6", "--cap", "1",
+                "--families", fam]
+    check(f"--families {fam!r} is refused before anything runs", "--families" in (refused(grpo_run.main) or ""))
+with tempfile.TemporaryDirectory() as d:
+    tar = os.path.join(d, "adapter.tar")
+    open(tar, "wb").write(b"x")
+    open(os.path.join(d, "jobs.jsonl"), "w").write(json.dumps({"family": "chat_tools"}) + "\n")
+    sys.argv = ["grpo_run.py", "--run", d, "--init-adapter", tar, "--steps", "6", "--cap", "1", "--families", "injection"]
+    why = refused(grpo_run.main)
+    check("a jobs file left by an early stop with other families is refused, manifest or not",
+          "holds ['chat_tools'] jobs" in (why or ""), why)
 check("grpo_capture refuses a --plan naming chat_honesty", bool(refused(lambda: grpo_capture.parse_plan("chat_honesty=5"))))
 check("grpo_capture refuses an empty --plan", bool(refused(lambda: grpo_capture.parse_plan(""))))
 check("grpo_capture reads injection=140,chat_tools=60",

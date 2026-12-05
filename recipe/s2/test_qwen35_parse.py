@@ -36,8 +36,10 @@ check("two calls with content around them: before1, call, after1, call, after2",
       ev("before1<tool_call>in tool call</tool_call>after1<tool_call>in tool call 2</tool_call>after2") ==
       [("content", "before1"), ("call", "in tool call"), ("content", "after1"), ("call", "in tool call 2"),
        ("content", "after2")])
-check("whitespace after a closing tag is dropped, and trailing whitespace at the very end is never sent",
-      ev("<tool_call>a</tool_call>\n\n  done \n") == [("call", "a"), ("content", "done")])
+check("whitespace after a close tag that text follows is kept (the tag ends its chunk), trailing whitespace is never sent",
+      ev("<tool_call>a</tool_call>\n\n  done \n") == [("call", "a"), ("content", "\n\n  done")])
+check("whitespace between two calls is dropped (it lands before the next open tag)",
+      ev("<tool_call>a</tool_call>\n<tool_call>b</tool_call>") == [("call", "a"), ("call", "b")])
 check("an unclosed call is never sent, nor the whitespace before its open tag",
       ev("ok <tool_call>\n<function=x>") == [("content", "ok")])
 check("a partial open tag at the end is withheld with the whitespace before it", ev("text <tool_") == [("content", "text")])
@@ -109,6 +111,9 @@ try:
     check("a character entity past U+10FFFF raises ParseError, not ValueError", False, "no error")
 except q.ParseError:
     check("a character entity past U+10FFFF raises ParseError, not ValueError", True)
+v = q.parse('<tool_call>\n<function name="&#xD800;&#1;">\n</function>\n</tool_call>')
+check("a surrogate reference reads as U+FFFD and a control-character reference is allowed, as Go's decoder does",
+      v["tool_calls"][0]["function"]["name"] == "\ufffd\x01", v)
 v = q.parse("<tool_call>\n<function=f>\n<parameter=v>\n<caf\u00e9=1>\n</parameter>\n</function>\n</tool_call>")
 check("RE2's \\w is ASCII: <caf\u00e9=1> in a value stays as written",
       v["tool_calls"][0]["function"]["arguments"] == {"v": "<caf\u00e9=1>"}, v)

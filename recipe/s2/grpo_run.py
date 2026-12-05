@@ -52,6 +52,10 @@ def build_jobs(cases, families=SOUND):
     return out
 
 
+def jobs_families(path):
+    return {json.loads(l)["family"] for l in open(path) if l.strip()}
+
+
 def sha(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -105,10 +109,11 @@ def spent_so_far(run_dir):
     return float(json.load(open(p))["spent"]) if os.path.exists(p) else 0.0
 
 
-def pull(box, run_dir, names):
-    """Best effort: each file out of the box beside the run (metrics merged by step). Never raises."""
+def pull(box, run_dir, names, rename=None):
+    """Best effort: each file out of the box beside the run (metrics merged by step; `rename` maps a box path to a
+    local name). Never raises."""
     for name in names:
-        dest = os.path.join(run_dir, os.path.basename(name))
+        dest = os.path.join(run_dir, (rename or {}).get(name, os.path.basename(name)))
         try:
             box.get("/workspace/" + name, dest + ".part")
             if name.endswith("metrics.jsonl"):
@@ -125,6 +130,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
     from daytona import SessionExecuteRequest
     ckpt_tar = os.path.join(run_dir, "ckpt.tar")
     spent_before = spent_so_far(run_dir)   # box_loop rewrites spent.json after every box
+    log_name = {"grpo.log": f"grpo.box{1 + sum(n.startswith('grpo.box') for n in os.listdir(run_dir))}.log"}
     with TrainBox(a.gpu.split(","), "s2-grpo-" + os.path.basename(run_dir), max_minutes=a.max_minutes,
                   log=lambda m: log(m, run_dir), owner=a.owner, reservation=reservation) as box:
         gpu = box.info["gpu_type"].split(".")[-1].replace("_", "-")
@@ -215,7 +221,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                     "stopping the trainer", run_dir)
                 box.sh("pkill -f grpo_box.py", timeout=60)
                 time.sleep(5)
-            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json"])
+            pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/render_check.json"], log_name)
             ok = bool(done) and done[-1] == "EXIT=0" and "GRPO DONE" in tail
             if ok:
                 box.sh("cd /workspace/out && tar cf /workspace/adapter.tar adapter", timeout=600)
@@ -228,7 +234,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             gone = box.gone()
             log(f"box lost or step failed: {why}; gone={gone}", run_dir)
             if not gone:
-                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl"])
+                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl"], log_name)
             return ("evicted" if gone else "failed: " + why), cost()
 
 
@@ -264,6 +270,8 @@ def main():
     if a.save_every < 1 and a.max_boxes > 1:
         sys.exit("REFUSED: --save-every 0 with --max-boxes over 1: a reclaimed box would restart at step 0")
     families = tuple(sorted({f.strip() for f in a.families.split(",") if f.strip()}))
+    if not families or set(families) - set(SOUND):
+        sys.exit(f"REFUSED: --families {a.families!r}: name one or more of {SOUND}")
     a.families = ",".join(families)
     import data_scan
     import lease
@@ -285,6 +293,9 @@ def main():
                 f.write(json.dumps(j, ensure_ascii=False) + "\n")
     if old and old.get("jobs_sha") != sha(jobs_path):
         sys.exit(f"REFUSED: {jobs_path} is not the file this run started with")
+    held = jobs_families(jobs_path)   # every launch: a jobs file left by a first launch that stopped early included
+    if held != set(families):
+        sys.exit(f"REFUSED: {jobs_path} holds {sorted(held)} jobs, --families says {list(families)}")
     if not a.meter:
         sys.exit("no spend meter (--meter): every box needs its own reservation; nothing created")
     ok, msg = data_scan.check(jobs_path, a.data_scan_vocab or os.environ.get("GRUX_DATA_SCAN_VOCAB", ""),
