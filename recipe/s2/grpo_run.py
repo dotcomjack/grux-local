@@ -110,7 +110,7 @@ def box_args(a, resume):
             f"--jobs jobs.jsonl --out out "
             f"--steps {a.steps} --prompts {a.prompts} --group {a.group} --lr {a.lr} --beta {a.beta} --rank {a.rank} "
             f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed} --rollout {a.rollout} "
-            f"--gen-batch {a.gen_batch}"
+            f"--gen-batch {a.gen_batch} --padding-tol {a.padding_tol}"
             + (" --holdout holdout.txt" if a.holdout else "") + (" --eval-ids eval-ids.txt" if a.eval_ids else "")
             + (f" --eval-before {a.eval_before}" if a.eval_before else "")
             + (f" --eval-after {a.eval_after}" if a.eval_after else "") + (" --resume resume/ckpt" if resume else ""))
@@ -306,6 +306,7 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--rollout", choices=["batched", "serial"], default="batched")
     ap.add_argument("--gen-batch", type=int, default=64)
+    ap.add_argument("--padding-tol", type=float, default=0.10, help="grpo_box's left-padding tripwire (1: report only)")
     ap.add_argument("--holdout", default="", help="job ids (one per line) never drawn for training")
     ap.add_argument("--eval-ids", default="", help="job ids (one per line) sampled and scored before/after training")
     ap.add_argument("--eval-before", default="", help="sampler modes evaluated before training (serial,batched)")

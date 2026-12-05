@@ -105,6 +105,8 @@ def main():
     ap.add_argument("--rollout", choices=["batched", "serial"], default="batched", help="batched: one generate call "
                     "for every reply of a step (left padded); serial: one call per job (the 2026-12-05 memory proof)")
     ap.add_argument("--gen-batch", type=int, default=64, help="most replies in one generate call (halved on an OOM)")
+    ap.add_argument("--padding-tol", type=float, default=0.10, help="largest sampling TV distance the left-padding "
+                    "tripwire accepts (1 or more: report only, for a parity run that measures rewards instead)")
     ap.add_argument("--holdout", default="", help="file of job ids never drawn for training (one per line)")
     ap.add_argument("--eval-ids", default="", help="file of job ids to sample --group replies each, scored, no training")
     ap.add_argument("--eval-before", default="", help="sampler modes to evaluate before training, e.g. serial,batched")
@@ -183,7 +185,7 @@ def main():
                     print(f"{label}: {k + 1} of {len(ps)} jobs", flush=True)
         else:
             if not padding_checked and len({len(p) for p in ps}) > 1:   # once, on two real prompts of different length
-                check_left_padding(torch, model, min(ps, key=len), max(ps, key=len), pad_id)
+                check_left_padding(torch, model, min(ps, key=len), max(ps, key=len), pad_id, a, a.padding_tol)
                 padding_checked.append(True)
             comps_all = sample_many(torch, model, ps, a, end_ids, pad_id, label)
         groups, ctr = [], {"gen_tokens": 0, "truncated": 0, "parse_errors": 0}
@@ -397,10 +399,14 @@ def sample_batch(torch, model, prompts, a, end_ids, pad_id):
     return [comps[k * a.group:(k + 1) * a.group] for k in range(len(prompts))]
 
 
-def check_left_padding(torch, model, short, long, pad_id, tol=5e-2):
-    """Refuse batched rollouts unless a prompt's next-token log probabilities are the same alone and left padded
-    beside a longer prompt (positions from the mask, as generate makes them). Returns the max difference over the
-    solo top 50 tokens."""
+def check_left_padding(torch, model, short, long, pad_id, a, tol=0.10):
+    """A tripwire for broken padding (a mask that no longer reaches the linear-attention layers, a library change):
+    the next-token SAMPLING distribution of a prompt alone and left padded beside a longer one (positions from the mask,
+    as generate makes them), both through the Ollama-order sampler. Refuses when the total variation distance is over
+    `tol` or the most likely token changes. Rounding alone moves raw log probabilities (fla's chunked kernels see other
+    chunk boundaries under left padding: the top-50 log probabilities moved by up to 0.129 on the 2026-12-05 parity box),
+    so the reward-level parity run (serial against batched on the same jobs) is the proof; this only catches breakage.
+    Returns (tv, raw top-50 log-probability difference)."""
     dev = getattr(model, "device", "cuda")
     width = len(long)
     ids = torch.full((2, width), pad_id, dtype=torch.long, device=dev)
@@ -409,18 +415,23 @@ def check_left_padding(torch, model, short, long, pad_id, tol=5e-2):
         ids[r, width - len(p):] = torch.tensor(p, device=dev)
         mask[r, width - len(p):] = 1
     pos = (mask.cumsum(-1) - 1).clamp(min=0)
+    proc = ollama_sampler(torch, a.presence_penalty, a.top_k, a.temperature, a.top_p)
+    hist = torch.tensor([short], device=dev)
     with torch.no_grad():
-        solo = torch.log_softmax(model(input_ids=ids[:1, width - len(short):], logits_to_keep=1).logits[0, -1].float(), -1)
-        both = torch.log_softmax(model(input_ids=ids, attention_mask=mask, position_ids=pos,
-                                       logits_to_keep=1).logits[0, -1].float(), -1)
-    top = solo.topk(50).indices
-    diff = (solo[top] - both[top]).abs().max().item()
-    print(f"left-padding check: max difference {diff:.5f} over the top 50 next tokens ({len(short)} tokens padded to "
-          f"{width})", flush=True)
-    if not diff <= tol:
-        raise SystemExit(f"REFUSED: left padding moves a prompt's log probabilities by {diff:.4f} (> {tol}); "
-                         "use --rollout serial")
-    return diff
+        solo = model(input_ids=ids[:1, width - len(short):], logits_to_keep=1).logits[0, -1].float()
+        both = model(input_ids=ids, attention_mask=mask, position_ids=pos, logits_to_keep=1).logits[0, -1].float()
+    lp_s, lp_b = torch.log_softmax(solo, -1), torch.log_softmax(both, -1)
+    top = lp_s.topk(50).indices
+    raw = (lp_s[top] - lp_b[top]).abs().max().item()
+    p_s, p_b = proc(hist, solo[None])[0].exp(), proc(hist, both[None])[0].exp()
+    tv = 0.5 * (p_s - p_b).abs().sum().item()
+    same_top = int(solo.argmax()) == int(both.argmax())
+    print(f"left-padding check: sampling TV distance {tv:.5f}, top token {'same' if same_top else 'CHANGED'}, raw top-50 "
+          f"log-prob difference {raw:.5f} ({len(short)} tokens padded to {width})", flush=True)
+    if tol < 1 and not (tv <= tol and same_top):
+        raise SystemExit(f"REFUSED: left padding moves the sampling distribution (TV {tv:.4f} > {tol} or the top token "
+                         "changed); use --rollout serial")
+    return tv, raw
 
 
 def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):

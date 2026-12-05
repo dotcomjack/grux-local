@@ -387,10 +387,26 @@ if torch is not None:
     flm = FakeLM()
     check("left-padding check passes when padding changes nothing, with positions counted from the first real token "
           "(as generate makes them)",
-          gb.check_left_padding(torch, flm, [3, 4], [1, 2, 3, 4, 5], PAD) == 0.0
+          gb.check_left_padding(torch, flm, [3, 4], [1, 2, 3, 4, 5], PAD, a5) == (0.0, 0.0)
           and flm.pos.tolist() == [[0, 0, 0, 0, 1], [0, 1, 2, 3, 4]], getattr(flm, "pos", None))
+
+    class TailLM:
+        """A clear top token; padding moves only far-tail logits (rank 20 and below) by 0.2, as rounding does."""
+        device = "cpu"
+
+        def __call__(self, input_ids, attention_mask=None, position_ids=None, logits_to_keep=1):
+            base = torch.full((input_ids.shape[0], 64), -6.0)
+            base[:, 7], base[:, 8] = 4.0, 3.0
+            if attention_mask is not None:
+                base[:, 30:] += 0.2 * (attention_mask == 0).any(-1, keepdim=True).float()
+            return types.SimpleNamespace(logits=base[:, None, :])
+    tv, raw = gb.check_left_padding(torch, TailLM(), [3, 4], [1, 2, 3, 4, 5], PAD, a5)
+    check("left-padding check tolerates rounding-sized moves of the tail (raw log probs move, sampling barely does)",
+          raw > 0.05 and tv <= 0.10, (tv, raw))
+    tvr, _ = gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5, tol=1.0)
+    check("left-padding check at tol 1 only reports (a parity run measures rewards instead)", tvr > 0.5, tvr)
     check("left-padding check refuses batched rollouts when padding moves the log probabilities",
-          "left padding moves" in (refused(lambda: gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD)) or ""))
+          "left padding moves" in (refused(lambda: gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD, a5)) or ""))
 else:
     print("SKIP  the sampler check needs torch")
 
