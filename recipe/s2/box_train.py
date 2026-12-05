@@ -9,6 +9,8 @@ Spot boxes are evicted without warning (measured 2026-10-22, mid-training). `--s
 out/ckpt (adapter, optimizer, scheduler, step) atomically for the caller to pull out; `--resume DIR`
 continues from such a checkpoint, replaying the data draws before it (the rows match an unbroken run; dropout's
 torch random state is not saved, so the numbers are close, not identical); `--merge-only DIR` merges a finished adapter without training.
+`--merge-only DIR --init-adapter DIR0` merges DIR0 into the base first, then DIR (a GRPO adapter trained on top of the
+merged start model, s2/grpo_box.py, which merges its start adapter the same way, in bf16, before training).
 """
 import argparse
 import hashlib
@@ -65,6 +67,7 @@ def main():
     ap.add_argument("--save-every", type=int, default=0)
     ap.add_argument("--resume", default="", help="checkpoint dir written by --save-every")
     ap.add_argument("--merge-only", default="", help="adapter dir: merge and save, no training")
+    ap.add_argument("--init-adapter", default="", help="with --merge-only: an adapter merged into the base before it")
     ap.add_argument("--micro", type=int, default=1, help="examples per forward pass (length-bucketed)")
     ap.add_argument("--micro-tokens", type=int, default=24000, help="token ceiling per forward pass")
     ap.add_argument("--seed", type=int, default=7, help="torch (LoRA init) and data-draw seed; Gate 1 runs one recipe "
@@ -77,7 +80,12 @@ def main():
     cls = getattr(transformers, cfg.architectures[0])
     model = cls.from_pretrained(a.model, torch_dtype=torch.bfloat16, device_map="cuda")
     mem("after load")
+    if a.init_adapter and not a.merge_only:
+        sys.exit("REFUSED --init-adapter is for --merge-only (a stacked adapter is merged, never trained here)")
     if a.merge_only:
+        if a.init_adapter:
+            model = PeftModel.from_pretrained(model, a.init_adapter).merge_and_unload()
+            print(f"MERGED start adapter {a.init_adapter}", flush=True)
         return save_merged(PeftModel.from_pretrained(model, a.merge_only), tok, a)
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()

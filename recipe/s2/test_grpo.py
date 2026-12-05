@@ -211,6 +211,28 @@ check("the box gets the scorer modules and the trainer, nothing else of the reci
            "holdout_local.py"]) and all(os.path.exists(os.path.join(RECIPE, x)) for x in grpo_run.CODE))
 
 if os.environ.get("GRUX_SRC_V3"):
+    import train_run as tr
+    with tempfile.TemporaryDirectory() as d:
+        init = os.path.join(d, "init.tar")
+        open(init, "wb").write(b"rft")
+        check("train_run --init-adapter needs <run>/adapter.tar (it never trains a stacked adapter)",
+              "needs" in (tr.init_adapter_conflict(d, init) or ""))
+        open(os.path.join(d, "adapter.tar"), "wb").write(b"grpo")
+        check("train_run --init-adapter with an adapter out and no manifest is fine", tr.init_adapter_conflict(d, init) is None)
+        check("train_run --init-adapter refuses a missing file",
+              "does not exist" in (tr.init_adapter_conflict(d, init + ".nope") or ""))
+        json.dump({"init_adapter_sha": tr.file_sha(init)}, open(os.path.join(d, "manifest.json"), "w"))
+        check("train_run --init-adapter: the same start adapter again resumes", tr.init_adapter_conflict(d, init) is None)
+        other = os.path.join(d, "other.tar")
+        open(other, "wb").write(b"r5")
+        check("train_run --init-adapter: another start adapter in the same run dir is refused",
+              "was scored with start adapter" in (tr.init_adapter_conflict(d, other) or ""))
+    src = open(os.path.join(HERE, "box_train.py"), encoding="utf-8").read()
+    check("box_train merges --init-adapter before the run's own adapter, and only on --merge-only",
+          src.index("PeftModel.from_pretrained(model, a.init_adapter).merge_and_unload()")
+          < src.index("return save_merged(PeftModel.from_pretrained(model, a.merge_only), tok, a)")
+          and "--init-adapter is for --merge-only" in src)
+if os.environ.get("GRUX_SRC_V3"):
     import train_local as tl
     cs = tl.sent(tl.cases())
     jobs = grpo_run.build_jobs(cs)
