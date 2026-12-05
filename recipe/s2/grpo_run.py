@@ -32,9 +32,23 @@ SCORER = ["suite.py", "local_turn.py", "s2/rules.py", "s2/holdout.py", "s2/holdo
 CODE = ["s2/grpo_box.py", "s2/qwen35_parse.py"] + SCORER
 
 
-def build_jobs(cases, families=SOUND):
+def reference_counts(run_dir):
+    """{case id: (request body without its model, Ollama's prompt_eval_count)} from an eval_run train_local run's
+    pass 1 file(s)."""
+    out = {}
+    for name in sorted(os.listdir(run_dir)) if run_dir else []:
+        if re.search(r"-train_local(-pass1)?\.jsonl$", name):
+            for line in open(os.path.join(run_dir, name)):
+                r = json.loads(line)
+                if r.get("status") == "scored" and r.get("prompt_tokens"):
+                    out[r["case"]] = (dict(r["request"], model=None), r["prompt_tokens"])
+    return out
+
+
+def build_jobs(cases, families=SOUND, counts=None):
     """One job per sent train_local case in `families`: the case (the scorer's input), the request's messages and tools,
-    and what that turn offered. Refuses any family outside SOUND."""
+    and what that turn offered; with `counts` (reference_counts), Ollama's own prompt token count when the reference
+    run sent this exact request. Refuses any family outside SOUND."""
     bad = sorted(set(families) - set(SOUND))
     if bad:
         raise SystemExit(f"REFUSED: {bad}: score_local is a sound reward only on {SOUND}")
@@ -46,9 +60,12 @@ def build_jobs(cases, families=SOUND):
         if "not_sent" in req:
             continue
         b = req["body"]
-        out.append({"id": c["id"], "family": c["family"], "case": c, "messages": b["messages"],
-                    "tools": b.get("tools") or [], "offered": req["offered"], "prefill": req["prefill"],
-                    "options": b["options"]})
+        job = {"id": c["id"], "family": c["family"], "case": c, "messages": b["messages"], "tools": b.get("tools") or [],
+               "offered": req["offered"], "prefill": req["prefill"], "options": b["options"]}
+        ref = (counts or {}).get(c["id"])
+        if ref and ref[0] == dict(b, model=None):   # the same bytes but the model field: Ollama's count holds
+            job["prompt_tokens"] = ref[1]
+        out.append(job)
     return out
 
 
@@ -70,7 +87,7 @@ STALL_S = 20 * 60   # the trainer's log has not changed for this long: it is hun
 
 def box_args(a, resume):
     return (f"--model /workspace/base --init-adapter /workspace/init/adapter --init-sha {a.init_adapter_sha} "
-            f"--jobs jobs.jsonl --out out --render-check {a.render_check} "
+            f"--jobs jobs.jsonl --out out "
             f"--steps {a.steps} --prompts {a.prompts} --group {a.group} --lr {a.lr} --beta {a.beta} --rank {a.rank} "
             f"--max-new {a.max_new} --save-every {a.save_every} --seed {a.seed}" + (" --resume resume/ckpt" if resume else ""))
 
@@ -165,16 +182,15 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 return "base or start adapter failed", cost()
             if over():
                 return "cap", cost()
-            if a.render_check:   # Ollama's own renderer for the check: the base imported as train_run imports it
-                from train_run import MODELFILE
-                box.sh(f"printf '{MODELFILE.format(src='/workspace/base')}' > /workspace/Modelfile", timeout=60)
-                code, out = box.run_long("render-model", "ollama create render-check -f /workspace/Modelfile "
-                                         "--quantize nvfp4", max_s=1800, poll_s=10)
-                log(f"render-check import exit {code}", run_dir)
-                if code != 0:
-                    return "render-check import failed", cost()
-                if over():
-                    return "cap", cost()
+            from train_run import MODELFILE   # Ollama's own renderer for every prompt: the base imported as train_run does
+            box.sh(f"printf '{MODELFILE.format(src='/workspace/base')}' > /workspace/Modelfile", timeout=60)
+            code, out = box.run_long("render-model", "ollama create render-check -f /workspace/Modelfile "
+                                     "--quantize nvfp4", max_s=1800, poll_s=10)
+            log(f"render-check import exit {code}", run_dir)
+            if code != 0:
+                return "render-check import failed", cost()
+            if over():
+                return "cap", cost()
             resume = os.path.exists(ckpt_tar)
             if resume:
                 box.put(ckpt_tar, "/workspace/ckpt.tar")
@@ -255,7 +271,8 @@ def main():
     ap.add_argument("--max-new", type=int, default=512)
     ap.add_argument("--save-every", type=int, default=2, help="checkpoint every N steps: a reclaimed box resumes there")
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--render-check", type=int, default=50, help="jobs Ollama must render as the template does (0: off)")
+    ap.add_argument("--prompt-tokens-from", default="", help="an eval_run train_local run of the same requests: each "
+                    "job carries Ollama's own prompt token count from it, checked against the trainer's tokenizer")
     ap.add_argument("--gpu", default="H200")
     ap.add_argument("--cap", type=float, required=True)
     ap.add_argument("--max-minutes", type=int, default=120)
@@ -287,7 +304,8 @@ def main():
     if why:
         sys.exit("REFUSED: " + why)
     if not os.path.exists(jobs_path):
-        jobs = build_jobs(train_local.sent(train_local.cases()), families)
+        jobs = build_jobs(train_local.sent(train_local.cases()), families,
+                          reference_counts(os.path.abspath(a.prompt_tokens_from)) if a.prompt_tokens_from else None)
         with open(jobs_path, "w") as f:
             for j in jobs:
                 f.write(json.dumps(j, ensure_ascii=False) + "\n")

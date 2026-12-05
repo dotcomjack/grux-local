@@ -6,7 +6,7 @@
 The start model is the base with --init-adapter merged into its weights (the rft arm, 2026-12-05); the policy is a fresh
 LoRA on top (box_train.py's shape), and the reference is that same model with the LoRA switched off, so the KL term
 pulls toward the start model at no memory cost. Each step draws --prompts jobs, samples --group replies to each with
-Hugging Face generate (prompt rendered by the model's own chat template, think off, as box_train.py renders; sampler as
+Hugging Face generate (each prompt is Ollama's own render of the job, read from the box's Ollama at start; sampler as
 Ollama 0.40.8's MLX runner: presence penalty over the last 64 tokens, then top_k, temperature, top_p), parses each reply
 as Ollama would (qwen35_parse.py) and scores it with score_local (1 pass, 0 fail). A group whose replies all score
 alike carries no signal and is skipped; the rest train on advantage = (reward - group mean) / group std, one on-policy
@@ -100,9 +100,8 @@ def main():
     ap.add_argument("--save-every", type=int, default=0)
     ap.add_argument("--resume", default="", help="checkpoint dir written by --save-every")
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--render-check", type=int, default=0, help="before training: N jobs rendered by this box's Ollama "
-                    "(--render-model, imported with RENDERER qwen3.5) must equal the chat template's render, byte for byte")
-    ap.add_argument("--render-model", default="render-check")
+    ap.add_argument("--render-model", default="render-check", help="this box's Ollama model imported with RENDERER "
+                    "qwen3.5: every prompt is its render")
     a = ap.parse_args()
     import torch
     import transformers
@@ -112,8 +111,7 @@ def main():
     jobs = load_jobs(a.jobs)
     torch.manual_seed(a.seed)
     tok = transformers.AutoTokenizer.from_pretrained(a.model)
-    if a.render_check:
-        render_check(tok, jobs, a.render_check, a.render_model, a.out)
+    texts = ollama_prompts(tok, jobs, a.render_model, a.out)
     cfg = transformers.AutoConfig.from_pretrained(a.model)
     model = getattr(transformers, cfg.architectures[0]).from_pretrained(a.model, torch_dtype=torch.bfloat16,
                                                                         device_map="cuda")
@@ -152,7 +150,7 @@ def main():
 
     def prompt_ids(j):
         if j not in prompts:
-            prompts[j] = tok(render(tok, jobs[j]), add_special_tokens=False)["input_ids"]
+            prompts[j] = tok(texts[j], add_special_tokens=False)["input_ids"]
         return prompts[j]
 
     checked = False
@@ -221,43 +219,52 @@ def main():
 
 
 def render(tok, job):
-    """The prompt as box_train.py renders training rows: the model's own chat template, think off."""
+    """The prompt as box_train.py renders training rows: the model's own chat template, think off (compared, not used)."""
     return tok.apply_chat_template(job["messages"], tools=job.get("tools") or None, tokenize=False,
                                    add_generation_prompt=True, enable_thinking=False)
 
 
-def render_check(tok, jobs, n, model, out, url="http://127.0.0.1:11434"):
-    """Refuse to train unless Ollama renders n jobs (spread over the file) exactly as the chat template does: a rollout
-    on another prompt than the app's would train the wrong turn. Ollama's own render is /api/chat with
-    _debug_render_only (server/routes.go); the model is unloaded after, so it holds no GPU memory during training."""
+def ollama_prompts(tok, jobs, model, out, url="http://127.0.0.1:11434"):
+    """Every job's prompt as Ollama 0.40.8 renders it (/api/chat with _debug_render_only, server/routes.go), the text
+    rollouts are generated from. The chat template is NOT that text: Ollama writes each tool with Go's json.Marshal
+    (struct field order, <, > and & escaped) plus spaces (model/renderers/qwen35.go, json.go), the template with Python's
+    json.dumps of the request's own key order (measured 2026-12-05: 19 of 50 jobs the same, every difference the tool
+    JSON). Refuses to train when a job gets no render, or when a job that carries Ollama's own prompt token count
+    (prompt_tokens, from a sampling run of the same request) tokenizes to another count here. The model is unloaded
+    after, so it holds no GPU memory during training."""
     import urllib.request
 
     def post(path, body):
         r = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(r, timeout=600) as resp:
             return json.loads(resp.read().decode() or "{}")
-    picks = sorted({round(i * (len(jobs) - 1) / max(1, n - 1)) for i in range(n)})
-    diffs = []
-    for i in picks:
-        j = jobs[i]
+    prompts, empty, counted, count_diffs, template_same = [], [], 0, [], 0
+    for j in jobs:
         body = {"model": model, "messages": j["messages"], "think": False, "stream": False, "_debug_render_only": True}
         # no options: the render does not read them (MLX never truncates), and each num_ctx change reloads the runner
         if j.get("tools"):
             body["tools"] = j["tools"]
-        theirs = (post("/api/chat", body).get("_debug_info") or {}).get("rendered_template")
-        mine = render(tok, j)
-        if theirs != mine:
-            k = next((x for x in range(min(len(mine), len(theirs or ""))) if mine[x] != theirs[x]), None)
-            diffs.append({"id": j["id"], "at": k, "ollama": (theirs or "")[max(0, (k or 0) - 80):(k or 0) + 80],
-                          "template": mine[max(0, (k or 0) - 80):(k or 0) + 80]})
+        text = (post("/api/chat", body).get("_debug_info") or {}).get("rendered_template") or ""
+        if not text:
+            empty.append(j["id"])
+        template_same += text == render(tok, j)
+        if j.get("prompt_tokens") is not None:
+            counted += 1
+            n = len(tok(text, add_special_tokens=False)["input_ids"])
+            if n != j["prompt_tokens"]:
+                count_diffs.append({"id": j["id"], "ollama": j["prompt_tokens"], "here": n})
+        prompts.append(text)
     post("/api/generate", {"model": model, "keep_alive": 0})
     os.makedirs(out, exist_ok=True)
-    json.dump({"checked": len(picks), "same": len(picks) - len(diffs), "diffs": diffs},
-              open(os.path.join(out, "render_check.json"), "w"), indent=1)
-    print(f"RENDER CHECK: {len(picks) - len(diffs)} of {len(picks)} jobs render the same in Ollama and the template",
-          flush=True)
-    if diffs:
-        raise SystemExit(f"REFUSED: {len(diffs)} jobs render differently (out/render_check.json); not training")
+    rep = {"jobs": len(jobs), "rendered": len(jobs) - len(empty), "empty": empty[:20], "template_same": template_same,
+           "token_counts_checked": counted, "token_count_diffs": count_diffs[:20], "token_counts_differ": len(count_diffs)}
+    json.dump(rep, open(os.path.join(out, "render_check.json"), "w"), indent=1)
+    print(f"RENDER CHECK: Ollama rendered {rep['rendered']} of {len(jobs)} jobs; the chat template matched {template_same}; "
+          f"token counts {counted - len(count_diffs)} of {counted} equal to Ollama's own", flush=True)
+    if empty or count_diffs:
+        raise SystemExit(f"REFUSED: {len(empty)} jobs with no render, {len(count_diffs)} with another token count "
+                         "(out/render_check.json); not training")
+    return prompts
 
 
 def settings(a):

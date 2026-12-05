@@ -88,8 +88,12 @@ import threading  # noqa: E402
 
 
 class FakeTok:
+    """A tokenizer stand-in: a render of the last message, and one token per character."""
     def apply_chat_template(self, messages, tools=None, tokenize=False, add_generation_prompt=True, enable_thinking=False):
         return "T:" + messages[-1]["content"] + ("|tools" if tools else "") + ("|think" if enable_thinking else "")
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": list(range(len(text)))}
 
 
 def stub_ollama(answer):
@@ -117,23 +121,36 @@ def stub_ollama(answer):
 
 jobs5 = [{"id": f"j{i}", "messages": [{"role": "user", "content": f"m{i}"}], "tools": [{"type": "function"}] if i % 2
           else [], "options": {"num_ctx": 8192}} for i in range(5)]
+ollama_text = lambda b: "O:" + b["messages"][-1]["content"] + ("|tools" if b.get("tools") else "")   # not the template's
 with tempfile.TemporaryDirectory() as d:
-    url, seen, srv = stub_ollama(lambda b: "T:" + b["messages"][-1]["content"] + ("|tools" if b.get("tools") else ""))
-    why = refused(lambda: gb.render_check(FakeTok(), jobs5, 3, "m", d, url=url))
+    url, seen, srv = stub_ollama(ollama_text)
+    jobs = [dict(j, prompt_tokens=len(ollama_text(dict(j, tools=j["tools"])))) if k in (1, 2) else j
+            for k, j in enumerate(jobs5)]
+    got, why = None, None
+    try:
+        got = gb.ollama_prompts(FakeTok(), jobs, "m", d, url=url)
+    except SystemExit as e:
+        why = str(e)
     rep = json.load(open(os.path.join(d, "render_check.json")))
     chats = [b for p_, b in seen if p_ == "/api/chat"]
-    check("render check: Ollama's render equal to the template's on every job checked passes (3 of 3), think off, "
-          "render only, then the model is unloaded",
-          why is None and rep["same"] == 3 and all(b["_debug_render_only"] and b["think"] is False and "options" not in b
-                                                   for b in chats)
+    check("prompts are Ollama's own render of every job (not the template's), asked think off and render only, with no "
+          "options, then the model is unloaded; token counts checked where a job carries Ollama's",
+          why is None and got == [ollama_text(j) for j in jobs5] and rep["rendered"] == 5 and rep["template_same"] == 0
+          and rep["token_counts_checked"] == 2 and rep["token_counts_differ"] == 0
+          and all(b["_debug_render_only"] and b["think"] is False and "options" not in b for b in chats)
           and seen[-1] == ("/api/generate", {"model": "m", "keep_alive": 0}), (why, rep, seen[-1]))
     srv.shutdown()
-    url, seen, srv = stub_ollama(lambda b: "T:" + b["messages"][-1]["content"] + ("" if b["messages"][-1]["content"] == "m3"
-                                                                                 else ("|tools" if b.get("tools") else "")))
-    why = refused(lambda: gb.render_check(FakeTok(), jobs5, 5, "m", d, url=url))
+    url, seen, srv = stub_ollama(ollama_text)
+    jobs = [dict(j, prompt_tokens=999) if k == 3 else j for k, j in enumerate(jobs5)]
+    why = refused(lambda: gb.ollama_prompts(FakeTok(), jobs, "m", d, url=url))
     rep = json.load(open(os.path.join(d, "render_check.json")))
-    check("render check: one job rendered apart refuses training and names it",
-          bool(why) and rep["same"] == 4 and [x["id"] for x in rep["diffs"]] == ["j3"], (why, rep))
+    check("a job whose prompt tokenizes to another count than Ollama's own refuses training and is named",
+          bool(why) and [x["id"] for x in rep["token_count_diffs"]] == ["j3"], (why, rep))
+    srv.shutdown()
+    url, seen, srv = stub_ollama(lambda b: "" if b["messages"][-1]["content"] == "m2" else ollama_text(b))
+    why = refused(lambda: gb.ollama_prompts(FakeTok(), jobs5, "m", d, url=url))
+    rep = json.load(open(os.path.join(d, "render_check.json")))
+    check("a job Ollama gives no render refuses training and is named", bool(why) and rep["empty"] == ["j2"], (why, rep))
     srv.shutdown()
 
 import grpo_run  # noqa: E402
@@ -193,6 +210,12 @@ if os.environ.get("GRUX_SRC_V3"):
     bad = [j["id"] for j in jobs if (lambda r: r["body"]["messages"] != j["messages"] or r["body"].get("tools", []) !=
                                      j["tools"] or r["offered"] != j["offered"])(tl.request_local(j["case"], grpo_run.SHOWN))]
     check("build_jobs: every job's messages, tools and offered list are train_local's for the shipped 4B", not bad, bad[:3])
+    two = [j["case"] for j in jobs[:2]]
+    counts = {two[0]["id"]: (dict(tl.request_local(two[0], grpo_run.SHOWN)["body"], model=None), 4321),
+              two[1]["id"]: ({"messages": []}, 99)}
+    j2 = grpo_run.build_jobs(two, counts=counts)
+    check("build_jobs: Ollama's prompt token count rides only on a job whose reference request is the same bytes",
+          j2[0].get("prompt_tokens") == 4321 and "prompt_tokens" not in j2[1], [j.get("prompt_tokens") for j in j2])
     with tempfile.TemporaryDirectory() as d:
         probe = os.path.join(d, "probe.json")
         json.dump([{"job": j, "reply": tl.ideal_reply(j["case"], {"offered": j["offered"]})} for j in jobs], open(probe, "w"))
