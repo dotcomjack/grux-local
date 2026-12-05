@@ -159,6 +159,8 @@ def main():
     if ckpt and os.path.exists(os.path.join(ckpt, "metrics.jsonl")):   # the steps before the checkpoint, then appended
         rows = [l for l in open(os.path.join(ckpt, "metrics.jsonl")) if json.loads(l)["step"] <= start]
         open(os.path.join(a.out, "metrics.jsonl"), "w").writelines(rows)
+    if ckpt and os.path.exists(os.path.join(ckpt, "eval.jsonl")):   # the "before" eval of the box that started the run
+        __import__("shutil").copy(os.path.join(ckpt, "eval.jsonl"), os.path.join(a.out, "eval.jsonl"))
     print(f"transformers {transformers.__version__}, torch {torch.__version__}", flush=True)
     prompts = {}
 
@@ -168,6 +170,7 @@ def main():
         return prompts[j]
 
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else end_ids[0]
+    padding_checked = []
 
     def rollouts(idxs, mode, label=""):
         """Every job in idxs sampled --group times by `mode`, decoded, parsed and scored: (groups, counters)."""
@@ -179,6 +182,9 @@ def main():
                 if label and (k + 1) % 10 == 0:
                     print(f"{label}: {k + 1} of {len(ps)} jobs", flush=True)
         else:
+            if not padding_checked and len({len(p) for p in ps}) > 1:   # once, on two real prompts of different length
+                check_left_padding(torch, model, min(ps, key=len), max(ps, key=len), pad_id)
+                padding_checked.append(True)
             comps_all = sample_many(torch, model, ps, a, end_ids, pad_id, label)
         groups, ctr = [], {"gen_tokens": 0, "truncated": 0, "parse_errors": 0}
         for j, p, comps in zip(idxs, ps, comps_all):
@@ -391,9 +397,36 @@ def sample_batch(torch, model, prompts, a, end_ids, pad_id):
     return [comps[k * a.group:(k + 1) * a.group] for k in range(len(prompts))]
 
 
+def check_left_padding(torch, model, short, long, pad_id, tol=5e-2):
+    """Refuse batched rollouts unless a prompt's next-token log probabilities are the same alone and left padded
+    beside a longer prompt (positions from the mask, as generate makes them). Returns the max difference over the
+    solo top 50 tokens."""
+    dev = getattr(model, "device", "cuda")
+    width = len(long)
+    ids = torch.full((2, width), pad_id, dtype=torch.long, device=dev)
+    mask = torch.zeros((2, width), dtype=torch.long, device=dev)
+    for r, p in enumerate((short, long)):
+        ids[r, width - len(p):] = torch.tensor(p, device=dev)
+        mask[r, width - len(p):] = 1
+    pos = (mask.cumsum(-1) - 1).clamp(min=0)
+    with torch.no_grad():
+        solo = torch.log_softmax(model(input_ids=ids[:1, width - len(short):], logits_to_keep=1).logits[0, -1].float(), -1)
+        both = torch.log_softmax(model(input_ids=ids, attention_mask=mask, position_ids=pos,
+                                       logits_to_keep=1).logits[0, -1].float(), -1)
+    top = solo.topk(50).indices
+    diff = (solo[top] - both[top]).abs().max().item()
+    print(f"left-padding check: max difference {diff:.5f} over the top 50 next tokens ({len(short)} tokens padded to "
+          f"{width})", flush=True)
+    if not diff <= tol:
+        raise SystemExit(f"REFUSED: left padding moves a prompt's log probabilities by {diff:.4f} (> {tol}); "
+                         "use --rollout serial")
+    return diff
+
+
 def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):
     """sample_batch over chunks of at most --gen-batch replies; an out-of-memory call halves the chunk and retries."""
-    out, k, per = [], 0, max(1, a.gen_batch // a.group)
+    out, k = [], 0
+    per = getattr(a, "_gen_per", None) or max(1, a.gen_batch // a.group)   # an OOM's smaller size is kept for later calls
     while k < len(prompts):
         chunk = prompts[k:k + per]
         try:
@@ -402,6 +435,7 @@ def sample_many(torch, model, prompts, a, end_ids, pad_id, label=""):
             if per == 1:
                 raise
             per = max(1, per // 2)
+            a._gen_per = per
             torch.cuda.empty_cache()
             print(f"GEN OOM: retrying at {per} prompts ({per * a.group} replies) per call", flush=True)
             continue
@@ -464,8 +498,9 @@ def save_ckpt(torch, model, opt, step, a):
     os.makedirs(tmp, exist_ok=True)
     model.save_pretrained(os.path.join(tmp, "adapter"))
     torch.save(opt.state_dict(), os.path.join(tmp, "optimizer.pt"))
-    if os.path.exists(os.path.join(a.out, "metrics.jsonl")):
-        __import__("shutil").copy(os.path.join(a.out, "metrics.jsonl"), os.path.join(tmp, "metrics.jsonl"))
+    for name in ("metrics.jsonl", "eval.jsonl"):
+        if os.path.exists(os.path.join(a.out, name)):
+            __import__("shutil").copy(os.path.join(a.out, name), os.path.join(tmp, name))
     json.dump({"step": step, "total": a.steps, "settings": settings(a)}, open(os.path.join(tmp, "step.json"), "w"))
     if os.path.exists(final):
         os.rename(final, final + ".old")

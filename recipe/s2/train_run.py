@@ -264,6 +264,7 @@ def train(box, a, run_dir):
                 log(f"start adapter unpack failed: {out[-200:]}", run_dir)
                 return False
             cmd += " --init-adapter init/adapter"
+            log(f"stacked merge: {cmd.split('python ', 1)[1]}", run_dir)
     else:
         resume = ""
         if os.path.exists(ckpt_tar):
@@ -552,11 +553,23 @@ def init_adapter_conflict(run_dir, init_adapter):
         return f"--init-adapter needs {run_dir}/adapter.tar (it stacks under an adapter that is already out)"
     if not os.path.exists(init_adapter):
         return f"--init-adapter {init_adapter} does not exist"
+    return stack_conflict(run_dir, file_sha(init_adapter))
+
+
+def stack_conflict(run_dir, init_sha):
+    """None, or why this launch would merge a different model than the run dir already holds: its manifest's
+    init_adapter_sha (None: no start adapter) must equal this launch's. Scoring skips cases already scored, so a
+    relaunch that merged another model would leave one results dir holding two models."""
     p = os.path.join(run_dir, "manifest.json")
-    if os.path.exists(p):
+    if not os.path.exists(p):
+        return None
+    try:
         had = json.load(open(p)).get("init_adapter_sha")
-        if had and had != file_sha(init_adapter):
-            return f"{run_dir} was scored with start adapter sha {had[:12]}, this one is {file_sha(init_adapter)[:12]}"
+    except (OSError, ValueError) as e:
+        return f"{p} unreadable ({type(e).__name__}); which model the run dir holds is unknown"
+    if had != init_sha:
+        return (f"{run_dir} was merged with start adapter {str(had)[:12]}, this launch says {str(init_sha)[:12]} "
+                "(None: no start adapter): score into a new run dir")
     return None
 
 
@@ -628,10 +641,10 @@ def main():
     tag, base_tag = a.tag or f"grux-qwen35-{size}", f"base-qwen35-{size}"
     if a.init_adapter:
         a.init_adapter = os.path.abspath(a.init_adapter)
-        why = init_adapter_conflict(run_dir, a.init_adapter)
-        if why:
-            log("STOP: " + why, run_dir)
-            sys.exit(8)
+    why = init_adapter_conflict(run_dir, a.init_adapter) if a.init_adapter else stack_conflict(run_dir, None)
+    if why:   # every launch: a run dir scored stacked never rescored bare, nor a bare one stacked
+        log("STOP: " + why, run_dir)
+        sys.exit(8)
     why = seed_conflict(run_dir, a.seed)
     if why:   # before the manifest is rewritten: a relaunch must not relabel a run, nor merge one seed under another.
         # "STOP:" is what grux-round-watch.py reads as final (paged once, never relaunched); status.json is left as

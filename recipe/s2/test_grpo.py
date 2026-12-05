@@ -197,6 +197,35 @@ with tempfile.TemporaryDirectory() as d:
     got = [(r["step"], r["box"]) for r in map(json.loads, open(mp))]
     check("metrics merge by step: an evicted box's steps stay, the resumed box's later copy of a step wins",
           got == [(1, 1), (2, 1), (3, 2), (4, 2)], got)
+    ep, en = os.path.join(d, "e.jsonl"), os.path.join(d, "f.jsonl")
+    open(ep, "w").write(json.dumps({"phase": "before", "mode": "batched", "id": "a", "box": 1}) + "\n")
+    open(en, "w").write(json.dumps({"phase": "after", "mode": "batched", "id": "a", "box": 2}) + "\n")
+    grpo_run.merge_metrics(ep, en, key=lambda r: (r["phase"], r["mode"], r["id"]))
+    got = sorted((r["phase"], r["box"]) for r in map(json.loads, open(ep)))
+    check("eval merge keeps the first box's before rows beside the resumed box's after rows",
+          got == [("after", 2), ("before", 1)], got)
+
+    class FakeBox:
+        def get(self, remote, local):
+            open(local, "w").write(json.dumps({"phase": "after", "mode": "batched", "id": "b", "box": 3}) + "\n")
+    grpo_run.log = lambda *x, **k: None
+    grpo_run.pull(FakeBox(), d, ["out/eval.jsonl"], {"out/eval.jsonl": "e.jsonl"})
+    got = sorted((r["phase"], r["id"]) for r in map(json.loads, open(ep)))
+    check("pull merges a box's eval.jsonl into the run's by key, never replacing it",
+          got == [("after", "a"), ("after", "b"), ("before", "a")], got)
+    jp, hp, ip = os.path.join(d, "jobs.jsonl"), os.path.join(d, "hold.txt"), os.path.join(d, "ev.txt")
+    open(jp, "w").write("".join(json.dumps({"id": x}) + "\n" for x in ("a", "b", "c")))
+    open(hp, "w").write("a\nb\n")
+    open(ip, "w").write("a\n")
+    ns = lambda **k: types.SimpleNamespace(**dict(dict(holdout=hp, eval_ids=ip, eval_after="batched", steps=30), **k))
+    check("ids_conflict: held-out eval of held-out jobs is fine", grpo_run.ids_conflict(jp, ns()) is None)
+    open(ip, "w").write("a\nc\n")
+    check("ids_conflict: evaluating after training on a job the run trained on is refused",
+          "needs every --eval-ids job in --holdout" in (grpo_run.ids_conflict(jp, ns()) or ""))
+    check("ids_conflict: a parity box (no training) may evaluate any job", grpo_run.ids_conflict(jp, ns(steps=0)) is None)
+    open(ip, "w").write("a\nzz\n")
+    check("ids_conflict: an id not in the jobs file is refused at $0",
+          "not in" in (grpo_run.ids_conflict(jp, ns(steps=0)) or ""))
 sys.argv = ["grpo_run.py", "--run", "/nonexistent", "--init-adapter", "x", "--steps", "6", "--cap", "1",
             "--save-every", "0", "--max-boxes", "3"]
 check("--save-every 0 with more than one box is refused before anything runs", "save-every 0" in (refused(grpo_run.main) or ""))
@@ -241,7 +270,13 @@ if os.environ.get("GRUX_SRC_V3"):
         other = os.path.join(d, "other.tar")
         open(other, "wb").write(b"r5")
         check("train_run --init-adapter: another start adapter in the same run dir is refused",
-              "was scored with start adapter" in (tr.init_adapter_conflict(d, other) or ""))
+              "was merged with start adapter" in (tr.init_adapter_conflict(d, other) or ""))
+        check("train_run without --init-adapter into a run dir merged stacked is refused (one dir, one model)",
+              "was merged with start adapter" in (tr.stack_conflict(d, None) or ""))
+        json.dump({"seed": 7}, open(os.path.join(d, "manifest.json"), "w"))
+        check("train_run --init-adapter into a plain run dir (no start adapter on record) is refused",
+              "was merged with start adapter" in (tr.init_adapter_conflict(d, init) or ""))
+        check("a plain run dir relaunched plain is fine", tr.stack_conflict(d, None) is None)
     src = open(os.path.join(HERE, "box_train.py"), encoding="utf-8").read()
     check("box_train merges --init-adapter before the run's own adapter, and only on --merge-only",
           src.index("PeftModel.from_pretrained(model, a.init_adapter).merge_and_unload()")
@@ -330,6 +365,32 @@ if torch is not None:
     check("an out-of-memory generate call halves the chunk and retries; nothing is lost or reordered",
           [c[0] for c in got] == [[2, END], [3, END], [4, END], [5, END]] and all(c[0].shape[0] <= 3 for c in fg.calls),
           [tuple(x[0].shape) for x in fg.calls])
+    fg2 = FakeGen(oom_above=3)
+    gb.sample_many(torch, fg2, [[1], [2]], a5, [END], PAD)
+    check("the smaller size after an OOM is kept for later calls (no failed attempt every step)",
+          getattr(a5, "_gen_per", None) == 1 and all(c[0].shape[0] <= 3 for c in fg2.calls))
+
+    class FakeLM:
+        """forward(): next-token logits from the last real token; `leak` adds the count of masked positions."""
+        device = "cpu"
+
+        def __init__(self, leak=0.0):
+            self.leak = leak
+
+        def __call__(self, input_ids, attention_mask=None, position_ids=None, logits_to_keep=1):
+            self.pos = position_ids
+            last = input_ids[:, -1]
+            logits = torch.nn.functional.one_hot(last % 64, 64).float() * 3.0
+            if attention_mask is not None:
+                logits = logits + self.leak * (attention_mask == 0).sum(-1, keepdim=True).float() * torch.arange(64).float()
+            return types.SimpleNamespace(logits=logits[:, None, :])
+    flm = FakeLM()
+    check("left-padding check passes when padding changes nothing, with positions counted from the first real token "
+          "(as generate makes them)",
+          gb.check_left_padding(torch, flm, [3, 4], [1, 2, 3, 4, 5], PAD) == 0.0
+          and flm.pos.tolist() == [[0, 0, 0, 0, 1], [0, 1, 2, 3, 4]], getattr(flm, "pos", None))
+    check("left-padding check refuses batched rollouts when padding moves the log probabilities",
+          "left padding moves" in (refused(lambda: gb.check_left_padding(torch, FakeLM(leak=0.5), [3, 4], [1, 2, 3, 4, 5], PAD)) or ""))
 else:
     print("SKIP  the sampler check needs torch")
 

@@ -69,6 +69,25 @@ def build_jobs(cases, families=SOUND, counts=None):
     return out
 
 
+def ids_conflict(jobs_path, a):
+    """None, or why --holdout / --eval-ids cannot run: an id not in the jobs file, or a trained run evaluated after
+    training on jobs it was not kept from (a held-out reading of training jobs)."""
+    if not (getattr(a, "holdout", "") or getattr(a, "eval_ids", "")):
+        return None
+    known = {json.loads(l).get("id") for l in open(jobs_path) if l.strip()}
+    sets = {}
+    for k in ("holdout", "eval_ids"):
+        path = getattr(a, k, "")
+        if path:
+            sets[k] = [x.strip() for x in open(path) if x.strip()]
+            bad = [x for x in sets[k] if x not in known]
+            if bad:
+                return f"--{k.replace('_', '-')} names {len(bad)} ids not in {jobs_path} ({bad[:3]})"
+    if getattr(a, "eval_after", "") and a.steps and not set(sets.get("eval_ids", [])) <= set(sets.get("holdout", [])):
+        return "--eval-after on a trained run needs every --eval-ids job in --holdout (else it reads training jobs)"
+    return None
+
+
 def jobs_families(path):
     return {json.loads(l)["family"] for l in open(path) if l.strip()}
 
@@ -109,16 +128,17 @@ def run_conflict(old, a):
     return ("this run dir was started with other settings: " + "; ".join(bad)) if bad else None
 
 
-def merge_metrics(path, new_path):
-    """The run's metrics.jsonl, one line per step: rows already here, then each box's, the later box winning a step."""
+def merge_metrics(path, new_path, key=lambda r: r["step"]):
+    """The run's metrics.jsonl, one line per step (eval.jsonl: per phase, sampler and job): rows already here, then
+    each box's, the later box winning a key."""
     rows = {}
     for p in (path, new_path):
         if os.path.exists(p):
             for line in open(p):
                 try:
                     r = json.loads(line)
-                    rows[r["step"]] = r
-                except (ValueError, KeyError):
+                    rows[key(r)] = r
+                except (ValueError, KeyError, TypeError):
                     pass
     with open(path + ".tmp", "w") as f:
         for k in sorted(rows):
@@ -140,6 +160,9 @@ def pull(box, run_dir, names, rename=None):
             box.get("/workspace/" + name, dest + ".part")
             if name.endswith("metrics.jsonl"):
                 merge_metrics(dest, dest + ".part")
+                os.remove(dest + ".part")
+            elif name.endswith("eval.jsonl"):
+                merge_metrics(dest, dest + ".part", key=lambda r: (r["phase"], r["mode"], r["id"]))
                 os.remove(dest + ".part")
             else:
                 os.replace(dest + ".part", dest)
@@ -235,7 +258,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                         pulled = max(ck)
                         json.dump({"step": pulled}, open(ckpt_tar + ".json", "w"))
                         log(f"checkpoint {pulled} out", run_dir)
-                        pull(box, run_dir, ["out/metrics.jsonl"])
+                        pull(box, run_dir, ["out/metrics.jsonl", "out/eval.jsonl"])
                 done = [l for l in lines if l.startswith("EXIT=")]
                 stalled = time.time() - changed >= STALL_S
                 if done or stalled or time.time() >= stop_at:
@@ -258,7 +281,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             gone = box.gone()
             log(f"box lost or step failed: {why}; gone={gone}", run_dir)
             if not gone:
-                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl"], log_name)
+                pull(box, run_dir, ["grpo.log", "out/metrics.jsonl", "out/eval.jsonl"], log_name)
             return ("evicted" if gone else "failed: " + why), cost()
 
 
@@ -333,6 +356,9 @@ def main():
     if lacking:   # the box's token-count guard must check every job, never 0 of 0
         sys.exit(f"REFUSED: {lacking} jobs in {jobs_path} carry no Ollama prompt token count: start a new run dir "
                  "with --prompt-tokens-from <an eval_run train_local run of the same requests>")
+    why = ids_conflict(jobs_path, a)   # $0, before any box: the box would only find out after boot and render
+    if why:
+        sys.exit("REFUSED: " + why)
     held = jobs_families(jobs_path)   # every launch: a jobs file left by a first launch that stopped early included
     if held != set(families):
         sys.exit(f"REFUSED: {jobs_path} holds {sorted(held)} jobs, --families says {list(families)}")
