@@ -1069,7 +1069,7 @@ def parse_args(argv=None):
     ap.add_argument("--pull", default="", help="tiers whose GGUF comes here for a Mac check, e.g. 9b (default none: "
                     "every score, held-out local included, is the box's)")
     ap.add_argument("--pull-pro", action="store_true", help="same as adding pro to --pull (about 21 GB)")
-    ap.add_argument("--pull-host", default="", help="send the --pull GGUFs to this ssh host (e.g. dcj@dcj-mini) "
+    ap.add_argument("--pull-host", default="", help="send the --pull GGUFs to this ssh host (e.g. me@mac-host) "
                     "instead of here: streamed, sha256 checked there, never written to this disk")
     ap.add_argument("--pull-host-floor-gb", type=float, default=train_run.DISK_FLOOR / 1e9,
                     help="free disk a pull leaves on --pull-host (default the same floor as here)")
