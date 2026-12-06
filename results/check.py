@@ -900,6 +900,11 @@ SET_SAID = {"local_turns": "the local turns", "holdout_v1": "held-out v1", "hold
             "holdout_v3": "held-out v3", "holdout_v4": "held-out v4"}
 
 
+def grux_said(text):
+    """A row's words as a pattern, the app named "Grux" (the card) or "Grux AI" (the site)."""
+    return re.escape(text).replace(re.escape("Grux 3.3.1"), r"Grux (?:AI )?3\.3\.1")
+
+
 def box_worse(d):
     """Every family a box tag scored lower on than the nvfp4 build beside it, across its three passes, as
     "<family> (<new> against <old> of <of>)", grouped by set in box_sets' order; the totals of a set lower on average."""
@@ -931,8 +936,10 @@ def box_rows(tag, d, top):
         ("box", f"{L}: the table names the box, its GPU and runtime",
          rf"On the {re.escape(box)} \(Linux, {re.escape(chip)}, {re.escape(mem)}\), "
          rf"{re.escape(d['grux_local_runtime'].split(',')[0])}\b" if box else r"(?!)"),
-        ("box", f"{L}: its manifest", re.escape(d["manifest_digest"])),
-        ("box", f"{L}: published beside the others", rf"\bpublished beside the other tags on {long_date(d['published'])}\b"),
+        ("card", f"{L}: its manifest", re.escape(d["manifest_digest"])),
+        ("box", f"{L}: published beside the others",   # "December 6, 2026" on the card, "6 December 2026" on the site
+         rf"\bpublished beside the other tags on (?:{long_date(d['published'])}|"
+         rf"{int(d['published'][8:])} {long_date(d['published']).split()[0]} {d['published'][:4]})\b"),
         ("box", f"{L}: the gate, quoted", re.escape(g["said"])),
         ("box", f"{L}: the same-weights gate, quoted", re.escape(g["nvfp4_same_machine_said"])),
         ("box", f"{L}: the held-out v3 bar",
@@ -942,7 +949,7 @@ def box_rows(tag, d, top):
         ("box", f"{L}: more than 16 GB, 16 GB Macs keep the 4B",
          r"\bneeds more than 16 GB of memory\b[^.]{0,80}?\b16 GB Macs keep (?:gruxai\.com/grux/grux-local)?:4b\b"),
         ("box", f"{L}: the Mac mini run that stopped",
-         rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux 3\.3\.1's )?{mm['of']}\b[^.]{{0,160}}?"
+         rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux (?:AI )?3\.3\.1's )?{mm['of']}\b[^.]{{0,160}}?"
          rf"\bpeak runner footprint of {mm['peak_runner_footprint_gb']} GB\b"),
         ("box", f"{L}: the cases both scored",
          rf"\bOn the {mm['scored']} tasks both scored, it got {mm['same_cases_pass']['grux_local']} right and "
@@ -952,7 +959,7 @@ def box_rows(tag, d, top):
         name, hidden = BOX_SET_SAID[key]
         a, b = s["grux_local"], s["nvfp4_same_machine"]
         rows.append(("box", f"{L}: {SET_SAID[key]}, {said(b['passes'])} and {said(a['passes'])} of {s['of']}",
-                     rf"{re.escape(name)} (?:{s['of']} )?tasks {said(b['passes'])} {said(a['passes'])}(?![\d,])"))
+                     rf"{grux_said(name)} (?:{s['of']} )?tasks {said(b['passes'])} {said(a['passes'])}(?![\d,])"))
         if hidden:
             hc = s["hidden_instruction_cases"]
             rows.append(("box", f"{L}: {SET_SAID[key]} hidden, {said(b['hidden_passes'])} and {said(a['hidden_passes'])}",
@@ -990,12 +997,12 @@ def box_headline(tag, d):
     s, mm, g = d["box_sets"], d["mac_mini"]["local_turns"], d["box_gate"]
     lt = s["local_turns"]
     return [("headline", f"{d['label']} line: the local turns on the box",
-             rf"\bit got {said(lt['grux_local']['passes'])} of {lt['of']} on Grux 3\.3\.1's local turns against "
+             rf"\bit got {said(lt['grux_local']['passes'])} of {lt['of']} on Grux (?:AI )?3\.3\.1's local turns against "
              rf"{said(lt['nvfp4_same_machine']['passes'])}\b"),
             ("headline", f"{d['label']} line: the box named",
              rf"\bon a Linux {re.escape(machine_name(d['grux_local_machine']))}\b"),
             ("headline", f"{d['label']} line: the Mac mini run that stopped",
-             rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux 3\.3\.1's )?{mm['of']}\b"),
+             rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux (?:AI )?3\.3\.1's )?{mm['of']}\b"),
             ("headline", f"{d['label']} line: more than 16 GB",
              r"\bneeds more than 16 GB of memory\b[^.]{0,80}?\b16 GB Macs keep (?:gruxai\.com/grux/grux-local)?:4b\b"),
             ("headline", f"{d['label']} line: the gate", re.escape(g["said"])),
@@ -1145,9 +1152,10 @@ def expected(v1):
             ("headline", "4B lead", rf"the 4B got {big['grux_local']['pass']} right, against "
                                     rf"{big['before_training']['pass']} for the same model before training"
                                     + (rf" on (?:a|the) (?:\d+ GB )?{re.escape(machine_name(v1['machine']))}" if held4 else "")),
-        ] + own + texts + [r for r in boxed if r[0] != "worse"],
+        ] + own + texts + [r for r in boxed if r[0] not in ("worse", "card")],
         # The model card carries the whole 4b-v2 section, the rebuilt 2B's and the 4b-mxfp8's; the Grux README one
-        # line or paragraph each (above); the site every 4b-mxfp8 row but the places it is worse, which it links.
+        # line or paragraph each (above); the site every 4b-mxfp8 row but its manifest and the places it is worse,
+        # which it links.
         "card": own + texts + rebuilt + boxed,
         # The dotcomjack.com announcement (2026-10-23) carries prose, not the tables.
         "blog": [
