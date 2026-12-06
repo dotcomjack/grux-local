@@ -1,0 +1,6 @@
+# The 4b-mxfp8 release's local run folders (2026-12-05 and 2026-12-06 boxes): their raw rows stay off this public
+# repository. results/build_v1.py reads them from results/ and checks each against the sha256 in
+# results/reproductions/2026-12-06-4b-mxfp8-sources.json, so a broad add must never publish them.
+results/fp4b-quant-*/
+results/fp4b-quant-*.stdout
+results/bars-local-box3.json
