@@ -47,7 +47,8 @@ which names no Mac, its box_sets hold every pass of it and of the same weights i
 say which box scored which sets) is scoped like any other Mac: each of its box numbers must sit in a table whose
 header names the training box, or have it within SCOPE_WINDOW characters, and count where its label is the nearest
 one before them. Shape allows them only inside its section (the heading or bold lead that opens with its label) or
-under its label; they never make another Mac's number ambiguous, and no other tag's number is counted in either place. On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
+under its label; they never make another Mac's number ambiguous, and no other tag's number is counted inside that
+section (outside it, a mention of the tag shadows no other tag's number). On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
 scored which sets, each set's paired interval on the side of zero it falls, the gate it fails quoted as written with
 its held-out v3 miss, its one Mac reading (the local turns on the 16 GB Mac mini that stopped on memory pressure, and
 the footprint peak read once), that it did not fit a 16 GB Mac, that its fit on a bigger Mac is not measured and 16 GB
@@ -407,13 +408,17 @@ def box_spans(raw, text, v1):
 
 def box_context(text, spans, v1):
     """i -> the box tags whose numbers may stand at position i of text: inside the tag's section, or where its label
-    is the nearest one before i."""
+    is the nearest one before i. With section_only, inside the section alone: the 300 characters after a mention of the
+    tag elsewhere (an intro, an install line) are no box tag's, so another tag's number there is still counted."""
     label_rx, owner = label_owner(v1)
 
-    def ctx(i):
+    def ctx(i, section_only=False):
+        inside = {t for t, sp in spans.items() if sp and sp[0] <= i < sp[1]}
+        if section_only:
+            return inside
         before = re.findall(label_rx, text[max(0, i - 300):i])
         near = owner[before[-1]] if before else None
-        return {t for t, sp in spans.items() if (sp and sp[0] <= i < sp[1]) or near == t}
+        return inside | ({near} if near in spans else set())
     return ctx
 
 
@@ -421,7 +426,7 @@ def unscoped(text, sentences, tables, scoped, v1, ctx=lambda i: set()):
     """Every number in `scoped` must sit in a table whose header names its Mac and no other, or have its Mac named
     within SCOPE_WINDOW characters with no other Mac named in between; returns (numbers checked, failures). A box tag's
     numbers count only where its label is the nearest one before them (each is under_label), and no other tag's number
-    counts where ctx(i) holds a box tag (its section, or under its label)."""
+    counts inside a box tag's section (ctx with section_only)."""
     top = machine_name(v1["machine"])
     macs = {top} | {e["mac"] for e in scoped}
     label_rx, owner = label_owner(v1)
@@ -431,7 +436,7 @@ def unscoped(text, sentences, tables, scoped, v1, ctx=lambda i: set()):
         for what, rx, under_label in e["nums"]:
             for m in re.finditer(rx, text):
                 i, j = m.start(), m.end()
-                if not e.get("box") and ctx(i):   # inside a box tag's section or under its label: its numbers, not ours
+                if not e.get("box") and ctx(i, section_only=True):   # inside a box tag's section: its numbers, not ours
                     continue
                 if under_label:   # every box number is: it counts only where its tag's label is the nearest one
                     before = re.findall(label_rx, text[max(0, i - 300):i])
