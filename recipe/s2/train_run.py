@@ -2,7 +2,8 @@
 """S2 train and score run (see recipe/README.md; caps: training $40 per model, eval $10).
 
 One leased spot box at a time: train a LoRA (every checkpoint pulled out the moment it lands), merge,
-import the base and the trained model into the box's Ollama as nvfp4 (the format a Mac serves),
+import the base and the trained model into the box's Ollama as nvfp4 (the format a Mac serves; --quantize adds
+or swaps types, each scored as its own model),
 score both on the S1 suite, the frozen held-out sets v1, v2, v3 and v4, and held-out local (the chat turns as the Mac app
 sends them, at the tier's own Mac window) --passes times with thinking off. The trained model's Ollama pack comes here
 only with --pull, when the disk here allows (pull.json says what happened; the base is public and never pulled): held-out
@@ -53,6 +54,9 @@ SETS = {"holdout_v3": (holdout_v3.cases, None, None),   # first: the gate's set;
 # and the shipped build send the same bytes but the model field: a dashed box tag printed "Gguf Grux Qwen35 9b" into
 # every request where a Mac prints "Grux Local" (2026-11-28: 0 to 2 cases moved by the name alone).
 LOCAL_WINDOW = {"2b": 8_192, "4b": 16_384, "9b": 32_768, "pro": 32_768}
+# Ollama 0.40.8's `create --quantize` types for a safetensors source (cmd/create_safetensors.go), plus "none": the
+# merge's own bf16 weights, imported with no --quantize. nvfp4 is what a Mac serves and keeps every reader's names.
+QUANTIZE = ("nvfp4", "none", "int4", "int8", "mxfp4", "mxfp8")
 SHIPPED_NAME = "gruxai.com/grux/grux-local:{}"
 HF_TIER = {"Qwen/Qwen3.5-2B": "2b", "Qwen/Qwen3.5-4B": "4b", "Qwen/Qwen3.5-9B": "9b", "Qwen/Qwen3.5-35B-A3B": "pro"}
 
@@ -86,6 +90,69 @@ def sets_for(tier=None):
     if tier in LOCAL_WINDOW and "local" not in out:
         out["local"] = local_set(tier)
     return out
+
+
+def quant_name(name, quant):
+    """The Ollama name of `name` imported as `quant`: nvfp4 keeps the plain name (the row files every reader and the
+    old runs use), none is -bf16, any other type is -<type>."""
+    return name if quant == "nvfp4" else name + ("-bf16" if quant == "none" else "-" + quant)
+
+
+def parse_quantize(text):
+    """(types in order, None) or (None, why not). Checked before any box: a type Ollama refuses would fail its import
+    only after a box had booted, downloaded the base and merged."""
+    quants = [q.strip() for q in text.split(",") if q.strip()]
+    bad = [q for q in quants if q not in QUANTIZE]
+    if not quants or bad:
+        return None, f"--quantize {text!r}: each type must be one of {', '.join(QUANTIZE)}"
+    if len(set(quants)) != len(quants):
+        return None, f"--quantize {text!r} names a type twice"
+    return quants, None
+
+
+def parse_sets(text, tier):
+    """(set names in scoring order, None) or (None, why not): "all" is every set for this tier (sets_for)."""
+    allowed = list(sets_for(tier))
+    if text.strip() == "all":
+        return allowed, None
+    names = [s.strip() for s in text.split(",") if s.strip()]
+    bad = [s for s in names if s not in allowed]
+    if not names or bad or len(set(names)) != len(names):
+        return None, f"--sets {text!r}: name each set once, from {', '.join(allowed)} (or all)"
+    return [s for s in allowed if s in names], None
+
+
+def build_list(tag, base_tag, skip_base, quants):
+    """[(Ollama name, source dir, quantize type)]: per type, the base (unless --skip-base), then the trained model."""
+    out = []
+    for q in quants:
+        if not skip_base:
+            out.append((quant_name(base_tag, q), "/workspace/base", q))
+        out.append((quant_name(tag, q), "/workspace/out/merged", q))
+    return out
+
+
+def save_manifest(box, name, run_dir):
+    """The imported model's Ollama manifest (every layer's digest) as <run>/manifest-<name>.json, so a build can be
+    checked against a published one and a pack against what was scored. Never raises: the scores matter more."""
+    try:
+        link = f"/root/.ollama/models/manifests-v2/ollama.com/library/{name}/latest"
+        code, real = box.sh(f"readlink -f {link}", timeout=60)
+        if code != 0 or not real.strip():
+            log(f"manifest of {name} not read: {real.strip()[-120:]}", run_dir)
+            return False
+        dest = os.path.join(run_dir, f"manifest-{name}.json")
+        box.get(real.strip(), dest + ".part")
+        json.load(open(dest + ".part"))   # a manifest that does not parse is not kept
+        os.replace(dest + ".part", dest)
+        return True
+    except Exception as e:
+        try:
+            os.remove(os.path.join(run_dir, f"manifest-{name}.json.part"))
+        except OSError:
+            pass
+        log(f"manifest of {name} not saved: {type(e).__name__}: {str(e)[:120]}", run_dir)
+        return False
 
 
 ALLOC = "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"   # less cached-but-free memory for kernels outside PyTorch
@@ -405,29 +472,48 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 return "train failed", (time.time() - t0) / 3600 * price
             if a.until == "train":
                 return "done", (time.time() - t0) / 3600 * price
-            builds = ((tag, "/workspace/out/merged"),) if a.skip_base else (
-                (base_tag, "/workspace/base"), (tag, "/workspace/out/merged"))
-            for name, src in builds:
-                box.sh(f"printf '{MODELFILE.format(src=src)}' > /workspace/Modelfile.{name}", timeout=60)
-                code, out = box.run_long(f"create-{name}", f"ollama create {name} -f /workspace/Modelfile.{name} "
-                                         "--quantize nvfp4", max_s=1800, poll_s=10)
-                log(f"import {name}: exit {code} {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
-                if code != 0:
-                    return f"import {name} failed", (time.time() - t0) / 3600 * price
+            quants = getattr(a, "quants", None) or ["nvfp4"]
+            builds = build_list(tag, base_tag, a.skip_base, quants)
             client = box.ollama()
-            for name, _ in builds:
-                w0 = time.time()
-                client.post("/api/chat", {"model": name, "stream": False, "think": False,
-                                          "messages": [{"role": "user", "content": "hi"}],
-                                          "options": {"num_predict": 4}}, timeout=1800)
-                log(f"{name}: warm in {time.time() - w0:.0f} s (first nvfp4 call compiles kernels)", run_dir)
-                score_model(client, name, run_dir, a.parallel, a.passes, sets=sets_for(HF_TIER.get(a.model)))
+            every = sets_for(HF_TIER.get(a.model))
+            sets = {n: every[n] for n in (getattr(a, "set_names", None) or every)}
+            failed, broken = [], []   # refused imports, and builds that imported but did not serve or score whole
+            for name, src, q in builds:   # each build imported, then scored, before the next one is imported
+                box.sh(f"printf '{MODELFILE.format(src=src)}' > /workspace/Modelfile.{name}", timeout=60)
+                flag = "" if q == "none" else f" --quantize {q}"
+                code, out = box.run_long(f"create-{name}", f"ollama create {name} -f /workspace/Modelfile.{name}{flag}",
+                                         max_s=1800, poll_s=10)
+                log(f"import {name} ({q}): exit {code} {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
+                if code != 0:
+                    failed.append(name)
+                    continue
+                save_manifest(box, name, run_dir)
+                try:   # a build that imports but will not serve costs its own scores only, as a refused import does
+                    w0 = time.time()
+                    client.post("/api/chat", {"model": name, "stream": False, "think": False,
+                                              "messages": [{"role": "user", "content": "hi"}],
+                                              "options": {"num_predict": 4}}, timeout=1800)
+                    log(f"{name}: warm in {time.time() - w0:.0f} s (the first {q} call loads it and compiles kernels)",
+                        run_dir)
+                    score_model(client, name, run_dir, a.parallel, a.passes, sets=sets)
+                except BoxGone:   # the box itself is going: the next box resumes, as before
+                    raise
+                except Exception as e:
+                    if box.gone():
+                        raise
+                    log(f"{name}: scoring stopped, the other builds go on: {type(e).__name__}: {str(e)[:200]}", run_dir)
+                    broken.append(name)
             if a.pull:   # only the trained model: a base pack is the public base, never worth the disk (Pro, 2026-11-17)
-                pulled = pull_model(box, tag, run_dir)
+                pull_name = quant_name(tag, quants[0])   # the first --quantize type's, when Ollama imported it
+                pulled = ("skipped: its import failed" if pull_name in failed else
+                          "skipped: its scoring failed" if pull_name in broken else pull_model(box, pull_name, run_dir))
                 try:   # a record of the pull must never fail a scored run either
-                    json.dump({"model": tag, "pull": pulled}, open(os.path.join(run_dir, "pull.json"), "w"))
+                    json.dump({"model": pull_name, "pull": pulled}, open(os.path.join(run_dir, "pull.json"), "w"))
                 except OSError as e:
                     log(f"pull.json not written ({e}); pull: {pulled}", run_dir)
+            if failed or broken:   # not done: the run ends non-zero, naming the first; the other builds' scores stand
+                why = f"import {failed[0]} failed" if failed else f"scoring {broken[0]} failed"
+                return why, (time.time() - t0) / 3600 * price
             return "done", (time.time() - t0) / 3600 * price
         except Exception as e:
             why = f"{type(e).__name__}: {str(e)[:300]}"
@@ -630,12 +716,24 @@ def main():
     ap.add_argument("--data-scan-vocab", default="", help="identity vocabulary files for s2/data_scan.py (colon list)")
     ap.add_argument("--init-adapter", default="", help="adapter.tar merged into the base before the run's own adapter.tar "
                     "(scoring a GRPO result: the start adapter, then the GRPO adapter); needs <run>/adapter.tar")
+    ap.add_argument("--quantize", default="nvfp4",
+                    help=f"Ollama import types, comma separated ({', '.join(QUANTIZE)}; none: the merge's bf16); "
+                         "each build is imported and scored once per type. nvfp4 keeps the plain names, none adds "
+                         "-bf16, another type adds -<type>. --pull brings the first type's trained model")
+    ap.add_argument("--sets", default="all", help="scoring sets, comma separated, or all (every set for the tier). "
+                    "A rerun of the run dir with more sets scores only what is missing")
     ap.set_defaults(pull=False)
     a = ap.parse_args()
     tier = HF_TIER.get(a.model)   # held-out local only for a Grux tier (one_box): its window is the tier's Mac
     lease.install()   # SIGTERM becomes SystemExit from the first create on, so box_loop's finally settles it
     run_dir = os.path.abspath(a.run)
     os.makedirs(run_dir, exist_ok=True)
+    a.quants, why = parse_quantize(a.quantize)
+    if not why:
+        a.set_names, why = parse_sets(a.sets, tier)
+    if why:   # before the manifest and before any box: a typo here must cost nothing
+        log("STOP: " + why, run_dir)
+        sys.exit(8)
     a.data = os.path.abspath(a.data)
     size = a.model.split("-")[-1].lower()
     tag, base_tag = a.tag or f"grux-qwen35-{size}", f"base-qwen35-{size}"
@@ -656,7 +754,7 @@ def main():
                "holdout_sha": "1623e0e7", "think": suite.THINK, "local_window": LOCAL_WINDOW.get(tier),
                "train_rows": sum(1 for _ in open(a.data))}, open(os.path.join(run_dir, "manifest.json"), "w"), indent=1)
     if a.until == "all":   # scoring runs on this machine against the box: prove every set builds before paying
-        bad = preflight_sets()
+        bad = preflight_sets(a.set_names)
         if bad:
             log("REFUSED scoring preflight: " + " | ".join(bad), run_dir)
             json.dump({"status": "scoring preflight refused: " + " | ".join(bad)},
