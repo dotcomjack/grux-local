@@ -176,7 +176,8 @@
        "53 of 70",
        "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes. Raw JSON: v1.json.",
        "grux-local:4b-mxfp8 is the current 4B's weights in 8-bit, scored three times on each set on a Linux training box with an NVIDIA H200, not a Mac; all three passes gave the count shown. It did not fit a 16 GB Mac at Grux's 16K window, so 16 GB Macs keep :4b; its fit on a bigger Mac is not measured. The training gate the 4B shipped over reads FAIL: s1 96.21 under floor 97.44 for it. Its comparison with the same weights in nvfp4 on that box is on the Grux Local answer page."
-      ]
+      ],
+      "tail": "The same Ollama tag,"
      }
     ],
     "outside": [

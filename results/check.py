@@ -504,12 +504,20 @@ def own_counts(v1, tag):
     return {(k, of) for k, of in mine - others if of > 0}
 
 
+def weekly(d):
+    """The sizes of held-out v1 and v2 and of their hidden instructions: the scoreboard's weekly table scores stock
+    models on those sets, and its counts are not in v1.json, so own_counts' counts of those sizes are not read there."""
+    return {d["grux_local"]["of"], d["holdout_v2"]["grux_local"]["of"], d["grux_local"]["hidden_instruction_cases"],
+            d["holdout_v2"]["grux_local"]["hidden_instruction_cases"]}
+
+
 def frozen_check(raw, want):
     """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
     section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
     from its opening to the next heading of level 3 or above (a heading) or to the next bold lead or heading (a lead);
-    "to": "blocks" reads only as many blocks as are frozen, and what follows is outside (the scoreboard's last Grux Local
-    table runs on into notes about other models with no heading between). Outside every section, a block that names the
+    "to": "blocks" reads only as many blocks as are frozen, and each block after them up to the next heading must open
+    with its "tail" (the scoreboard's last Grux Local table runs on into notes about stock models, "The same Ollama tag,
+    ...", whose numbers move each week, with no heading between). Outside every section, a block that names the
     build (NAMED) must be one of the allowlisted blocks, each as often as listed; and the block right after one that
     names it (REFERS) is read as about it when its first sentence holds a pronoun ("It works on 16 GB Macs."), so it
     must be allowlisted too. And no count only the box tag has ("215 of 237": own_counts) may stand outside its
@@ -528,8 +536,12 @@ def frozen_check(raw, want):
             j = i + 1
             while j < len(blocks) and not (blocks[j][0][1:] in ("1", "2", "3") if heading else blocks[j][0] != "p"):
                 j += 1
-            if sec["to"] == "blocks":
-                j = min(j, i + len(sec["blocks"]))
+            if sec["to"] == "blocks":   # what follows its frozen blocks, up to the next heading, is the tail
+                tail_end, j = j, min(j, i + len(sec["blocks"]))
+                for k in range(j, tail_end):
+                    if not blocks[k][2].startswith(sec["tail"]):
+                        problems.append(f"{tag}: after section {sec['opens']!r}, a block that does not open with "
+                                        f"{sec['tail']!r}: {blocks[k][2][:160]!r}")
             got, exp = [t for _, _, t in blocks[i:j]], sec["blocks"]
             found += 1
             compared += len(got)
@@ -1804,8 +1816,9 @@ def main():
             failed += 1
 
     def freeze(name, raw, src):
-        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name], own_counts(v1, t))
-                                                           for t in boxed])
+        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name], {
+            (k, of) for k, of in own_counts(v1, t) if name != "scoreboard" or of not in weekly(v1["tags"][t])})
+            for t in boxed])
         want = sum(len(frozen["tags"][t][name]["sections"]) for t in boxed)
         allow = sum(len(frozen["tags"][t][name]["outside"]) for t in boxed)
         ok = not bad and n_sec == want > 0

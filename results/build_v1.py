@@ -1072,7 +1072,10 @@ def frozen_text(v1, sha):
     opt-in" sections, the Grux README's paragraph, and the scoreboard's two tables with their notes), block by block as
     results/check.py's blocks_of reads them, and the blocks outside them that name the build, each in full. check.py
     fails any difference, so a copy change on a surface is a change here too, and a new v1.json needs this run again.
-    The words are written here; every number, date, digest, set and machine in them is read from v1.json."""
+    Read from v1.json: every number, date, digest, set, machine, runtime and gate said of the 8-bit build, and the other
+    tags' names, labels, sizes, loaded sizes and dates in the blocks outside. Written here as copy, with the words: the
+    model names and sizes (Qwen 3.5, Gemma 4 26B, 2B, 4B and 9B), the training rounds ("round 5"), "About 5,200",
+    "November 2026", "95%" and the sources file's path."""
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)
     sys.dont_write_bytecode = True
@@ -1350,7 +1353,11 @@ def frozen_text(v1, sha):
                 f"Grux's {window} window, so {mac_gb} GB Macs keep {nv_short}; its fit on a bigger Mac is not "
                 f"measured. The training gate the 4B shipped over reads {gate['said']} for it. Its comparison with the "
                 f"same weights in nvfp4 on that box is on the Grux Local answer page."]})
-        board[-1]["to"] = "blocks"   # the page's notes on stock models follow the last Grux Local table, no heading between
+        # grux-site's build-geo.py writes the page's notes on stock models ("The same Ollama tag, ...") right after the
+        # last Grux Local table, with no heading between: that section is read as its frozen blocks, and each block after
+        # them up to the next heading must open with that note's fixed words, so a block added there still fails.
+        board[-1]["to"] = "blocks"
+        board[-1]["tail"] = "The same Ollama tag,"
         board_out = [
             "Grux Local is our own model, trained for exactly these jobs, so it is expected to score higher than the "
             "stock build it starts from. These tables show what training did, each on one machine, apart from the "
