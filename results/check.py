@@ -940,8 +940,8 @@ def box_rows(tag, d, top):
     was not tested, and every place it is worse. No tokens a second or reply time stands beside it, and no Mac size but
     16 GB is said to fit it."""
     L, T, g, mm = d["label"], re.escape(f"grux-local:{tag}"), d["box_gate"], d["mac_mini"]["local_turns"]
-    box, chip, mem = d["grux_local_machine"].split(", ") if re.fullmatch(MACHINE_FORM, d["grux_local_machine"]) \
-        else (None, None, None)
+    m = d.get("grux_local_machine", "")   # missing or malformed is a v1.json problem (baselines), never a traceback
+    box, chip, mem = m.split(", ") if re.fullmatch(MACHINE_FORM, m) else (None, None, None)
     rows = [
         ("box", f"{L}: its tag, made for and loaded size",
          rf"{T}(?![\w-])[^0-9]{{0,40}}?{re.escape(d['made_for'])} {d['loaded_gb']:.2f} GB"),
@@ -1014,7 +1014,8 @@ def box_headline(tag, d):
              rf"\bit got {said(lt['grux_local']['passes'])} of {lt['of']} on Grux (?:AI )?3\.3\.1's local turns against "
              rf"{said(lt['nvfp4_same_machine']['passes'])}\b"),
             ("headline", f"{d['label']} line: the box named",
-             rf"\bon a Linux {re.escape(machine_name(d['grux_local_machine']))}\b"),
+             rf"\bon a Linux {re.escape(machine_name(d['grux_local_machine']))}\b" if d.get("grux_local_machine")
+             else r"(?!)"),
             ("headline", f"{d['label']} line: the Mac mini run that stopped",
              rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux (?:AI )?3\.3\.1's )?{mm['of']}\b"),
             ("headline", f"{d['label']} line: more than 16 GB",
