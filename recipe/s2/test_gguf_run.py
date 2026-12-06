@@ -633,6 +633,9 @@ if os.environ.get("FAKE_SSH_SHORT") and cmd.startswith("cat > "):   # takes ever
     open(os.path.join(os.environ["FAKE_SSH_HOME"], cmd[6:].split(";")[0].strip().strip("'")), "wb").write(data[:len(data) // 2])
     print("rc=0")
     sys.exit(0)
+if os.environ.get("FAKE_SSH_MV_FAIL") and cmd.startswith("mv -f "):   # the rename fails, rc=1
+    print("rc=1")
+    sys.exit(0)
 if os.environ.get("FAKE_SSH_MV_SILENT") and cmd.startswith("mv -f "):   # renames, then the reply is lost
     subprocess.run(["sh", "-c", cmd], cwd=os.environ["FAKE_SSH_HOME"], stdout=subprocess.DEVNULL)
     sys.exit(0)
@@ -729,6 +732,12 @@ os.environ.pop("FAKE_SSH_MV_SILENT")
 check("a rename whose reply is lost is read back by its sha256, not streamed again",
       r == "pulled me@mac-host:grux-eval/q4/gguf-m.gguf" and len(box.gets) == 1
       and rfiles() == ["grux-eval/q4/gguf-m.gguf"], f"{r} {box.gets} {rfiles()}")
+os.environ["FAKE_SSH_MV_FAIL"] = "1"   # dest already good from before; this rename fails: the new .part is not left
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-m.gguf", bsha, HA)
+os.environ.pop("FAKE_SSH_MV_FAIL")
+check("... and a failed rename over a good earlier copy leaves no .part behind",
+      r == "pulled me@mac-host:grux-eval/q4/gguf-m.gguf" and rfiles() == ["grux-eval/q4/gguf-m.gguf"], f"{r} {rfiles()}")
 os.remove(os.path.join(rhome, "grux-eval", "q4", "gguf-m.gguf"))
 os.environ["FAKE_SSH_GATE"] = "1"
 box = Box(payload=big)
@@ -930,7 +939,7 @@ def meter_calls():
     return sum(l.startswith("reserve") for l in lines), sum(l.startswith("settle") for l in lines)
 
 
-def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False, final=()):
+def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False, final=(), shipped_fn=None):
     open(METER_LOG, "w").close()
     StubTB.made, StubTB.host, StubTB.gone_ = [], host, gone
     a = argparse.Namespace(run=tempfile.mkdtemp(), train_root=tempfile.mkdtemp(), shipped_run=tempfile.mkdtemp(),
@@ -943,7 +952,7 @@ def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False
             g.set_status(os.path.join(a.train_root, tier), "scored", "every set scored")
     g.attach_spend(a)
     saved_ = (g.TrainBox, g.run_tier, g.run_shipped)
-    g.TrainBox, g.run_tier, g.run_shipped = StubTB, run_tier, (lambda *x: None)
+    g.TrainBox, g.run_tier, g.run_shipped = StubTB, run_tier, (shipped_fn or (lambda *x: None))
     try:
         return g.run_group(a, "RTX-5090" if tiers == ("pro",) else "H200", list(tiers), shipped, {}, a.run), a
     finally:
@@ -953,6 +962,21 @@ def group(run_tier, tiers=("2b",), cap=30.0, host=BIG, gone=False, shipped=False
 st, a_ = group(lambda *x: "scored")
 check("a group that finishes is done, with one reservation settled and the box closed",
       st == "done" and meter_calls() == (1, 1) and all(b.exited for b in StubTB.made), f"{st} {meter_calls()}")
+ran, shipped_ran = [], []
+
+
+def mismatch_first(box, client, tier, a, *x):
+    ran.append(tier)
+    if tier == "2b":
+        a.sha_mismatch = tier
+        return "stopped"
+    return "scored"
+
+
+st, a_ = group(mismatch_first, tiers=("2b", "4b"), shipped=True, shipped_fn=lambda *x: shipped_ran.append(1))
+check("an --expect-sha mismatch closes the box: no later tier, no shipped tag, no second box, settled, not done",
+      st == "sha mismatch (2b)" and ran == ["2b"] and shipped_ran == [] and len(StubTB.made) == 1
+      and meter_calls() == (1, 1) and g.verdict({"H200": st}, {}) != [], f"{st} {ran} {shipped_ran} {meter_calls()}")
 
 
 def boom(*x):
@@ -1117,8 +1141,8 @@ g.evaluate = lambda *x: (calls.append("evaluate"), "scored")[1]
 eb = ConvertFails()
 st = g.run_tier(eb, Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 est = g.status(os.path.join(tr5, "4b"))
-check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case",
-      st == "stopped" and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
+check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case, and flags the box",
+      st == "stopped" and getattr(TE, "sha_mismatch", None) == "4b" and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
       and any("ollama rm" in c for c in eb.cmds), f"{st} {calls} {est}")
 check("... with the reason that nothing was kept when there is no --pull-host",
       json.load(open(os.path.join(tr5, "4b", "gguf-manifest.json"))).get("gguf_download") == "not kept: no --pull-host")
@@ -1127,22 +1151,23 @@ os.makedirs(os.path.join(tr5b, "4b"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr5b, "4b", "manifest.json"), "w"))
 TE.train_root, TE.pull, TE.pull_host, TE.pull_dir = tr5b, ["4b"], "me@mac-host", "q4"
 kept_names, real_fetch = [], g.fetch_gguf
-g.fetch_gguf = lambda *x, **k: (kept_names.append(k.get("name")), "pulled me@mac-host:q4/" + str(k.get("name")))[1]
+g.fetch_gguf = lambda *x, **k: (kept_names.append((k.get("name"), k.get("attempts"))),
+                                 "pulled me@mac-host:q4/" + str(k.get("name")))[1]
 calls[:] = []
 st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 g.fetch_gguf = real_fetch
 est = g.status(os.path.join(tr5b, "4b"))
-check("... and with --pull-host the bytes that did not reproduce go to the host under a mismatch name, still unscored",
-      st == "stopped" and calls == [] and kept_names == ["g.mismatch-000000000000.gguf"]
-      and est.get("gguf_download", "").startswith("pulled me@mac-host:q4/g.mismatch-"), f"{st} {calls} {kept_names} {est}")
-TE.pull, TE.pull_host = [], ""
+check("... and with --pull-host the bytes that did not reproduce go to the host, one try, under a name no *.gguf "
+      "matches, still unscored", st == "stopped" and calls == [] and kept_names == [("g.gguf.mismatch-000000000000", 1)]
+      and est.get("gguf_download", "").startswith("pulled me@mac-host:q4/g.gguf.mismatch-"), f"{st} {calls} {kept_names} {est}")
+TE.pull, TE.pull_host, TE.sha_mismatch = [], "", None
 tr6 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr6, "4b"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr6, "4b", "manifest.json"), "w"))
 TE.train_root, TE.expect_sha = tr6, {"4b": "0" * 64}
 st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 man6 = json.load(open(os.path.join(tr6, "4b", "gguf-manifest.json")))
-check("... and the same bytes go on to be scored, the match on the record", st == "scored"
+check("... and the same bytes go on to be scored, the match on the record", st == "scored" and TE.sha_mismatch is None
       and calls == ["import", "evaluate"] and man6.get("gguf_sha256_match") is True, f"{st} {calls} {man6}")
 tr7 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr7, "4b"))

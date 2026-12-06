@@ -552,6 +552,8 @@ def fetch_to_host(box, remote, sha, size, a, attempts=2, name=None):
             if got == sha:
                 rc, mv = host_sh(host, f"mv -f {q(part)} {q(dest)}", timeout=120)
                 if rc == 0 or host_sha(host, dest) == sha:   # a reply lost after the rename is not a failed rename
+                    if rc != 0:
+                        host_sh(host, f"rm -f {q(part)}", timeout=120)   # gone if the rename ran; never left behind
                     return f"pulled {host}:{dest}"
                 err = f"mv on {host}: {mv[-160:]}"
             else:
@@ -563,7 +565,7 @@ def fetch_to_host(box, remote, sha, size, a, attempts=2, name=None):
     return last
 
 
-def fetch_gguf(box, tier, tier_dir, remote, sha, a, name=None):
+def fetch_gguf(box, tier, tier_dir, remote, sha, a, name=None, attempts=2):
     """Bring the GGUF here only for a tier named in --pull (a Mac's own latency and memory check of a finalist), and
     only when the disk allows (size plus train_run.DISK_FLOOR). With --pull-host it goes to that machine instead
     and never touches this disk. Every score, held-out local included, is the box's."""
@@ -574,7 +576,7 @@ def fetch_gguf(box, tier, tier_dir, remote, sha, a, name=None):
             code, size = box.sh(f"stat -c %s {remote}", timeout=60)
             if code != 0 or not size.strip().isdigit():
                 return "skipped: size unreadable"
-            return fetch_to_host(box, remote, sha, int(size), a, name=name)
+            return fetch_to_host(box, remote, sha, int(size), a, attempts=attempts, name=name)
         except Exception as e:
             return f"failed: {type(e).__name__}: {str(e)[:160]}"
     dest = os.path.join(tier_dir, os.path.basename(remote))
@@ -700,10 +702,12 @@ def run_tier(box, client, tier, a, facts, host_info, root):
         if built["gguf_sha256"] != want:
             log(f"{tier}: STOPPED before scoring: GGUF sha256 {built['gguf_sha256'][:12] or 'unread'} is not the "
                 f"expected {want[:12]}", root)
+            a.sha_mismatch = tier   # one_box closes the box: no later tier, no shipped tag after a failed assertion
             kept = "not kept: no --pull-host"
-            if getattr(a, "pull_host", "") and tier in a.pull:   # the bytes that did not reproduce, kept to diff
-                kept = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a, name=os.path.basename(
-                    built["gguf"]).replace(".gguf", f".mismatch-{built['gguf_sha256'][:12]}.gguf"))
+            if getattr(a, "pull_host", "") and tier in a.pull:   # the bytes that did not reproduce, kept to diff; one
+                kept = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a,   # try, never *.gguf
+                                  name=os.path.basename(built["gguf"]) + f".mismatch-{built['gguf_sha256'][:12]}",
+                                  attempts=1)
             update_manifest(tier_dir, gguf_download=kept)
             set_status(tier_dir, "stopped", f"gguf sha256 {built['gguf_sha256'] or 'unread'} is not the expected {want}",
                        gguf_download=kept)
@@ -930,6 +934,10 @@ def one_box(a, gpu, tiers, shipped, facts, rid, root):
                     log(f"{gpu}: {ended()} before {tier}", root)
                     return ended(), cost()
                 log(f"{tier}: {run_tier(box, client, tier, a, facts, host_info, root)}", root)
+                if getattr(a, "sha_mismatch", None):   # "stop and report": nothing more is scored on this box
+                    log(f"{gpu}: STOP: {a.sha_mismatch} rebuilt to other bytes than --expect-sha; closing the box "
+                        f"before any later tier or shipped tag", root)
+                    return f"sha mismatch ({a.sha_mismatch})", cost()
             if shipped:
                 if ended():
                     log(f"{gpu}: {ended()} before the shipped tags", root)
