@@ -1065,6 +1065,9 @@ if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--4b-r5"]:
     out["runtime"] = ("Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it, except for a tag "
                       "with its own runtime field (the 2b, on the llama.cpp runner) and a tag's held-out sets when it "
                       "has a grux_local_runtime (the 4b's, Ollama 0.40.19 on the MacBook Pro)")
+    if "4b-mxfp8" in v1["tags"]:   # --4b-mxfp8 has run since: its wording names this 4b's held-out sets too, so it stays
+        assert all("(the 4b" in v1[k] and "4b-mxfp8" in v1[k] for k in ("machine_note", "runtime")), "machine_note"
+        out["machine_note"], out["runtime"] = v1["machine_note"], v1["runtime"]
     out["loaded_after_use"] = [u for u in v1["loaded_after_use"] if u["tag"] != "4b"]
     out["tags"] = {k: (new if k == "4b" else v) for k, v in v1["tags"].items()}
     out["replaced"] = [r for r in v1["replaced"] if r["tag"] != "4b"] + [replaced]
