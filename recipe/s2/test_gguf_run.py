@@ -967,10 +967,7 @@ ran, shipped_ran = [], []
 
 def mismatch_first(box, client, tier, a, *x):
     ran.append(tier)
-    if tier == "2b":
-        a.sha_mismatch = tier
-        return "stopped"
-    return "scored"
+    return "sha mismatch" if tier == "2b" else "scored"
 
 
 st, a_ = group(mismatch_first, tiers=("2b", "4b"), shipped=True, shipped_fn=lambda *x: shipped_ran.append(1))
@@ -1139,10 +1136,12 @@ calls = []
 g.check_import = lambda *x: (calls.append("import"), None)[1]
 g.evaluate = lambda *x: (calls.append("evaluate"), "scored")[1]
 eb = ConvertFails()
+te_before = dict(vars(TE))
 st = g.run_tier(eb, Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 est = g.status(os.path.join(tr5, "4b"))
-check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case, and flags the box",
-      st == "stopped" and getattr(TE, "sha_mismatch", None) == "4b" and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
+check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case, answering its box "
+      "\"sha mismatch\" and recording \"stopped\", the shared args untouched (groups run side by side)",
+      st == "sha mismatch" and vars(TE) == te_before and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
       and any("ollama rm" in c for c in eb.cmds), f"{st} {calls} {est}")
 check("... with the reason that nothing was kept when there is no --pull-host",
       json.load(open(os.path.join(tr5, "4b", "gguf-manifest.json"))).get("gguf_download") == "not kept: no --pull-host")
@@ -1158,16 +1157,16 @@ st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile"
 g.fetch_gguf = real_fetch
 est = g.status(os.path.join(tr5b, "4b"))
 check("... and with --pull-host the bytes that did not reproduce go to the host, one try, under a name no *.gguf "
-      "matches, still unscored", st == "stopped" and calls == [] and kept_names == [("g.gguf.mismatch-000000000000", 1)]
+      "matches, still unscored", st == "sha mismatch" and est.get("stage") == "stopped" and calls == [] and kept_names == [("g.gguf.mismatch-000000000000", 1)]
       and est.get("gguf_download", "").startswith("pulled me@mac-host:q4/g.gguf.mismatch-"), f"{st} {calls} {kept_names} {est}")
-TE.pull, TE.pull_host, TE.sha_mismatch = [], "", None
+TE.pull, TE.pull_host = [], ""
 tr6 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr6, "4b"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr6, "4b", "manifest.json"), "w"))
 TE.train_root, TE.expect_sha = tr6, {"4b": "0" * 64}
 st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 man6 = json.load(open(os.path.join(tr6, "4b", "gguf-manifest.json")))
-check("... and the same bytes go on to be scored, the match on the record", st == "scored" and TE.sha_mismatch is None
+check("... and the same bytes go on to be scored, the match on the record", st == "scored"
       and calls == ["import", "evaluate"] and man6.get("gguf_sha256_match") is True, f"{st} {calls} {man6}")
 tr7 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr7, "4b"))

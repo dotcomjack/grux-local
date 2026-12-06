@@ -702,7 +702,6 @@ def run_tier(box, client, tier, a, facts, host_info, root):
         if built["gguf_sha256"] != want:
             log(f"{tier}: STOPPED before scoring: GGUF sha256 {built['gguf_sha256'][:12] or 'unread'} is not the "
                 f"expected {want[:12]}", root)
-            a.sha_mismatch = tier   # one_box closes the box: no later tier, no shipped tag after a failed assertion
             kept = "not kept: no --pull-host"
             if getattr(a, "pull_host", "") and tier in a.pull:   # the bytes that did not reproduce, kept to diff; one
                 kept = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a,   # try, never *.gguf
@@ -712,7 +711,7 @@ def run_tier(box, client, tier, a, facts, host_info, root):
             set_status(tier_dir, "stopped", f"gguf sha256 {built['gguf_sha256'] or 'unread'} is not the expected {want}",
                        gguf_download=kept)
             box.sh(f"ollama rm {model}; rm -rf /workspace/gguf", timeout=600)
-            return "stopped"
+            return "sha mismatch"   # its own box closes on this (one_box); recorded as "stopped", final
         log(f"{tier}: GGUF sha256 {want[:12]} is the expected one", tier_dir)
     early = None
     if getattr(a, "pull_host", "") and tier in a.pull:   # to the host now, before the hours of scoring: a gated or cut
@@ -933,11 +932,12 @@ def one_box(a, gpu, tiers, shipped, facts, rid, root):
                 if ended():
                     log(f"{gpu}: {ended()} before {tier}", root)
                     return ended(), cost()
-                log(f"{tier}: {run_tier(box, client, tier, a, facts, host_info, root)}", root)
-                if getattr(a, "sha_mismatch", None):   # "stop and report": nothing more is scored on this box
-                    log(f"{gpu}: STOP: {a.sha_mismatch} rebuilt to other bytes than --expect-sha; closing the box "
-                        f"before any later tier or shipped tag", root)
-                    return f"sha mismatch ({a.sha_mismatch})", cost()
+                got = run_tier(box, client, tier, a, facts, host_info, root)
+                log(f"{tier}: {got}", root)
+                if got == "sha mismatch":   # "stop and report": nothing more is scored on this box (other GPU groups,
+                    log(f"{gpu}: STOP: {tier} rebuilt to other bytes than --expect-sha; closing the box "   # on boxes
+                        f"before any later tier or shipped tag", root)                                     # of their
+                    return f"sha mismatch ({tier})", cost()                                                 # own, go on
             if shipped:
                 if ended():
                     log(f"{gpu}: {ended()} before the shipped tags", root)
@@ -1111,7 +1111,8 @@ def parse_args(argv=None):
     ap.add_argument("--pull-dir", default="grux-eval/gguf", help="directory on --pull-host, relative to its home "
                     "unless absolute")
     ap.add_argument("--expect-sha", default="", help="tier=sha256 pairs, e.g. 4b=f44d...: a tier whose rebuilt GGUF "
-                    "differs stops before its first scored case")
+                    "differs stops before its first scored case and closes its box (no later tier or shipped tag on "
+                    "that box); a group on another GPU, on its own box, carries on")
     ap.add_argument("--shipped-sets", default=",".join(SHIPPED_SETS), help="sets the shipped tags are scored on")
     ap.add_argument("--cap", type=float, default=30.0, help="dollars for the --gpu box group (plan: about $28)")
     ap.add_argument("--pro-cap", type=float, default=15.0, help="dollars for the --pro-gpu box group (plan: about $14)")
