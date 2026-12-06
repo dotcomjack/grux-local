@@ -47,15 +47,21 @@ which names no Mac, its box_sets hold every pass of it and of the same weights i
 say which box scored which sets) is scoped like any other Mac: each of its box numbers must sit in a table whose
 header names the training box, or have it within SCOPE_WINDOW characters, and count where its label is the nearest
 one before them. Shape allows them only inside its section (the heading or bold lead that opens with its label) or
-under its label; they never make another Mac's number ambiguous, and no other tag's number is counted inside that
-section (outside it, a mention of the tag shadows no other tag's number). On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
+under its label; they never make another Mac's number ambiguous. Inside that section another tag's number is counted
+where a label other than the box tag's is the nearest one before it ("The 4B got 455 ..."), and not where the box
+tag's label is, or none (outside it, a mention of the tag shadows no other tag's number). On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
 scored which sets, each set's paired interval on the side of zero it falls, the gate it fails quoted as written with
 its held-out v3 miss, its one Mac reading (the local turns on the 16 GB Mac mini that stopped on memory pressure, and
-the footprint peak read once), that it did not fit a 16 GB Mac, that its fit on a bigger Mac is not measured and 16 GB
-Macs keep the 4B, that its speeds are not published, and that vision was not tested; on the card, every family it
-scored lower on; on the Grux README, one paragraph of the same. In its whole section, and in any sentence that names
-it, no surface may put a time, a speed, a Mac size other than 16 GB, a size it fits, needs or runs on, or "more than N
-GB" without saying its fit there is not measured. A surface that must carry it and has no such section fails.
+the footprint peak read once, with how long before the stop), the 4B's own run in that session (its count and peak),
+that it did not fit a 16 GB Mac, that its fit on a bigger Mac is not measured and 16 GB Macs keep the 4B, that its
+speeds are not published, and that vision was not tested; on the card, every family it scored lower on and its load
+against the 4B's; on the Grux README, one paragraph of the same, with the sets it scored higher on, the sets where the
+two builds are not shown to differ, and S1's mail triage. In its whole section, and in any sentence that names it, no
+surface may put a time, a speed or a comparative speed word, a GB figure other than those v1.json publishes for it
+(the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak and load), a Mac of any
+model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory, an "(Apple chip, N GB)"
+machine, a size it is made for, fits, needs or runs on, or "more than N GB" without saying its fit there is not
+measured. A surface that must carry it and has no such section fails.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
 """
 import argparse
@@ -409,7 +415,8 @@ def box_spans(raw, text, v1):
 def box_context(text, spans, v1):
     """i -> the box tags whose numbers may stand at position i of text: inside the tag's section, or where its label
     is the nearest one before i. With section_only, inside the section alone: the 300 characters after a mention of the
-    tag elsewhere (an intro, an install line) are no box tag's, so another tag's number there is still counted."""
+    tag elsewhere (an intro, an install line) are no box tag's, so another tag's number there is still counted (and
+    inside the section, unscoped still counts one where another tag's label is the nearest)."""
     label_rx, owner = label_owner(v1)
 
     def ctx(i, section_only=False):
@@ -425,8 +432,9 @@ def box_context(text, spans, v1):
 def unscoped(text, sentences, tables, scoped, v1, ctx=lambda i: set()):
     """Every number in `scoped` must sit in a table whose header names its Mac and no other, or have its Mac named
     within SCOPE_WINDOW characters with no other Mac named in between; returns (numbers checked, failures). A box tag's
-    numbers count only where its label is the nearest one before them (each is under_label), and no other tag's number
-    counts inside a box tag's section (ctx with section_only)."""
+    numbers count only where its label is the nearest one before them (each is under_label). Inside a box tag's section
+    (ctx with section_only) another tag's number counts only where a label other than the box tag's is the nearest one
+    before it."""
     top = machine_name(v1["machine"])
     macs = {top} | {e["mac"] for e in scoped}
     label_rx, owner = label_owner(v1)
@@ -436,10 +444,13 @@ def unscoped(text, sentences, tables, scoped, v1, ctx=lambda i: set()):
         for what, rx, under_label in e["nums"]:
             for m in re.finditer(rx, text):
                 i, j = m.start(), m.end()
-                if not e.get("box") and ctx(i, section_only=True):   # inside a box tag's section: its numbers, not ours
+                before = re.findall(label_rx, text[max(0, i - 300):i])
+                inside = ctx(i, section_only=True)
+                # Inside a box tag's section a number is the box tag's where its label, or none, is the nearest one
+                # before it; where another tag's label is ("the 4B got 455"), it is that tag's and counts.
+                if not e.get("box") and inside and (not before or owner[before[-1]] in inside):
                     continue
                 if under_label:   # every box number is: it counts only where its tag's label is the nearest one
-                    before = re.findall(label_rx, text[max(0, i - 300):i])
                     if not before or owner[before[-1]] != e["tag"]:
                         continue
                 n += 1
@@ -1053,14 +1064,25 @@ def box_stopped(d):
             rf"[^.]{{0,160}}?\brunner footprint peak of {mm['peak_runner_footprint_gb']} GB, read once during the run\b")
 
 
-def box_rows(tag, d, top):
+def box_peak_early(d):
+    """How long before the stop that one footprint reading was taken, as v1.json's peak_note says it: so the run's real
+    peak may be higher. Matches nothing when the note gives no such time."""
+    mm = d["mac_mini"]["local_turns"]
+    m = re.search(r"\babout (\d+) minutes before it stopped\b", mm.get("peak_note", ""))
+    return (rf"\bpeak of {mm['peak_runner_footprint_gb']} GB, read once during the run\b[^.]{{0,40}}?, "
+            rf"about {m.group(1)} minutes before it stopped\b") if m else r"(?!)"
+
+
+def box_rows(tag, d, top, nv):
     """The card's and the site's section for a tag scored on training boxes rather than a Mac (the 4b-mxfp8 of
     2026-12-06, the 4b's weights in 8-bit): its tag row, every set and pass beside the nvfp4 build of the same weights in
     a table whose header names the boxes, which box scored which sets and that each imported the published bytes, the
     paired intervals, the gate it fails quoted as written with its held-out v3 miss, its one Mac reading (the local
     turns stopped on memory pressure, the footprint peak read once), its fit, that its speeds are not published, that
-    vision was not tested, and every place it is worse. Bans (box_bans) hold over its whole section."""
+    vision was not tested, and every place it is worse. Bans (box_bans) hold over its whole section. nv is the tag whose
+    weights it carries in nvfp4 (the 4b), whose own run on the Mac mini and load it restates."""
     L, T, g, mm = d["label"], re.escape(f"grux-local:{tag}"), d["box_gate"], d["mac_mini"]["local_turns"]
+    four = mm["4b_same_session"]
     rows = [
         ("box", f"{L}: its tag, made for and loaded size",
          rf"{T}(?![\w-])[^0-9]{{0,40}}?{re.escape(d['made_for'])} {d['loaded_gb']:.2f} GB"),
@@ -1080,10 +1102,17 @@ def box_rows(tag, d, top):
         ("box", f"{L}: speeds not published", r"\bTokens a second and reply times are not published for this build\b"
          if d.get("speed_note", "").endswith("not published for this build") else r"(?!)"),
         ("box", f"{L}: the Mac mini run that stopped", box_stopped(d)),
+        ("box", f"{L}: its peak read before the stop", box_peak_early(d)),
+        ("box", f"{L}: the 4B's run in the same session, {four['pass']} of {four['of']} and a {four['peak_runner_footprint_gb']:.1f} GB peak",
+         rf"(?::4b|\bthe 4B) ran all {four['of']} of Grux (?:AI )?3\.3\.1's local turns, {four['pass']} right, with a "
+         rf"runner peak footprint of {four['peak_runner_footprint_gb']:.1f} GB\b"),
         ("box", f"{L}: the cases both scored",
          rf"\bOn the {mm['scored']} tasks both scored, it got {mm['same_cases_pass']['grux_local']} right and "
          rf"(?:gruxai\.com/grux/grux-local)?:4b {mm['same_cases_pass']['4b']}\b"),
     ] + [("box", f"{L}: {what}", rx) for what, rx in box_fit(d)]
+    if d["loaded_gb"] > nv["loaded_gb"]:   # on the card, with every other place it is worse
+        rows.append(("worse", f"{L} loads larger than the 4B on the Mac mini: {d['loaded_gb']:.2f} against {nv['loaded_gb']:.2f} GB",
+                     rf"\b{d['loaded_gb']:.2f} GB against {nv['loaded_gb']:.2f} GB freshly loaded on the Mac mini\b"))
     for key, s in d["box_sets"].items():
         name, hidden = BOX_SET_SAID[key]
         a, b = s["grux_local"], s["nvfp4_same_machine"]
@@ -1102,7 +1131,7 @@ def box_rows(tag, d, top):
                      rf"\({re.escape(lo)} to {re.escape(hi)}(?: points)?\)"))
     rows += [("worse", f"{L} is worse on {SET_SAID[k]}: {x}",
               rf"\b{re.escape(SET_SAID[k])}, (?:(?!; )[\s\S])*?{re.escape(x)}") for k, x in box_worse(d)]
-    return rows + box_bans(tag, d)
+    return rows + box_bans(tag, d, nv)
 
 
 # What no sentence in a box tag's section, nor any sentence that names it, may say. Each is one sentence's pattern.
@@ -1110,6 +1139,8 @@ def box_rows(tag, d, top):
 # fit there, so no surface may say it is made for, fits, needs or runs on a size, or "more than N GB" (or a bigger Mac,
 # or a Mac with more memory) without saying its fit there is not measured (or that no such Mac has run it).
 BOX_FIT_HEDGE = r"\bnot (?:yet )?measured\b|\b[Nn]o (?:bigger Mac|Mac with more memory) has run it\b"
+GB = r"(?:GB|GiB|gigabytes?)\b"
+MAC = r"(?:Mac ?Book(?: Pro| Air)?|Mac mini|Mac Studio|Mac Pro|iMac|Mac)s?\b"
 BOX_BANS = [
     ("a time or a speed", r"\b\d+(?:\.\d+)? ?(?:s|sec|seconds|ms|tok/s|tokens a second|tokens per second)\b"),
     ("its speeds said to be not measured", r"\b(?:[Tt]okens a second|reply times)\b[^.]*\bnot measured\b"),
@@ -1123,21 +1154,44 @@ BOX_BANS = [
                                     r"\bMacs? with (?!16 GB)\d+ GB\b"),
     ("more than N GB, a bigger Mac or a Mac with more memory, without its fit there not measured",
      rf"^(?![\s\S]*(?:{BOX_FIT_HEDGE}))[\s\S]*(?:\bmore than \d+ GB\b|\bbigger Macs?\b|\bMacs? with more memory\b)"),
+    # A speed said by comparison: no speed is published for it.
+    ("a comparative speed", r"(?i)\b(?:faster|slower|quicker|snappier|speedier)\b"),
+    # A Mac of any model said by its size, but a 16 GB Mac (or Macs) and the 16 GB Mac mini, the one Mac that ran it
+    # ("24 GB MacBooks", "a 16 GB MacBook Air"), or a Mac model beside a size ("a MacBook Pro with 16 GB").
+    ("a Mac said by a size other than a 16 GB Mac or the 16 GB Mac mini",
+     rf"(?<![\d.,])(?!16 ?{GB} (?:Macs?\b(?! (?:Studio|Pro)\b)|Mac mini\b))\d+(?:[.,]\d+)? ?{GB} {MAC}|"
+     rf"\b(?:Mac ?Book(?: Pro| Air)?|Mac Studio|Mac Pro|iMac)s?\b[^.]{{0,40}}?(?<![\d.,])\d+(?:[.,]\d+)? ?{GB}"),
+    ("a size of RAM or memory", rf"(?<![\d.,])\d+(?:[.,]\d+)? ?{GB} of (?:RAM|unified memory|memory)\b"),
+    ("a Mac given as (Apple chip, N GB)", rf"\(Apple [^,()]+, \d+(?:[.,]\d+)? ?{GB}\)"),
+    ("a size it is made for", rf"\bmade for (?:an? |the |any )?(?:Macs? with )?(?:more than |at least |over |up to )?"
+                              rf"\d+(?:[.,]\d+)? ?{GB}"),
 ]
 
 
-def box_bans(tag, d):
+def box_gb(d, nv):
+    """Every GB figure a surface may give near a box tag, as v1.json publishes it: the Mac that ran it (the 16 GB Mac
+    mini), the boxes' memory, its fresh load and its download, its peak there, and the 4B's peak and load beside it."""
+    mm = d["mac_mini"]["local_turns"]
+    return [d["mac_mini"]["machine"].split(", ")[-1].split()[0], d["grux_local_machine"].split(", ")[-1].split()[0],
+            f"{d['loaded_gb']:.2f}", f"{d['pull_bytes'] / 1e9:.2f}", f"{mm['peak_runner_footprint_gb']}",
+            f"{mm['4b_same_session']['peak_runner_footprint_gb']:.1f}", f"{nv['loaded_gb']:.2f}"]
+
+
+def box_bans(tag, d, nv):
     """What no surface may say of such a tag. Over the whole text: another count for where its Mac mini run stopped, or
     another peak. Over every sentence of its section and every other sentence that names it ("ban:<tag>" rows, read by
-    main against those sentences): BOX_BANS."""
+    main against those sentences): BOX_BANS, and any GB figure but those box_gb allows, however it is phrased."""
     mm = d["mac_mini"]["local_turns"]
     L = d["label"]
+    ok = "|".join(re.escape(x) for x in box_gb(d, nv))
     return [("box", f"{L}: no other count for where its Mac mini run stopped",
              rf"\A(?![\s\S]*?\bmemory pressure after (?!{mm['scored']}\b)\d+ of\b)"),
             ("box", f"{L}: no other peak for its Mac mini run",
              rf"\A(?![\s\S]*?\b(?:peak runner footprint|runner footprint peak) of "
              rf"(?!{mm['peak_runner_footprint_gb']} GB\b)\d+(?:\.\d+)? GB\b)")] + \
-        [(f"ban:{tag}", f"{L}: no {what}, in its section or beside it", rx) for what, rx in BOX_BANS]
+        [(f"ban:{tag}", f"{L}: no {what}, in its section or beside it", rx) for what, rx in BOX_BANS] + \
+        [(f"ban:{tag}", f"{L}: no GB figure but {', '.join(box_gb(d, nv))}, in its section or beside it",
+          rf"(?<![\d.,])(?!(?:{ok}) ?{GB})\d+(?:[.,]\d+)? ?{GB}")]
 
 
 def ban_sentences(raw, v1):
@@ -1156,17 +1210,42 @@ def ban_sentences(raw, v1):
     return out
 
 
-def box_headline(tag, d):
-    """The Grux README's paragraph for such a tag: the local turns on the box, the boxes named and which scored which
-    sets, its fit and the Mac mini run that stopped, the gate, the date it was published, and that vision was not
-    tested; bans as on the card."""
+def sets_listed(keys):
+    """Sets as the Grux README lists them one by one: "held-out v1, held-out v2 and the S1 suite"."""
+    w = [{"s1": "the S1 suite"}.get(k, SET_SAID[k]) for k in keys]
+    return w[0] if len(w) == 1 else ", ".join(w[:-1]) + f" and {w[-1]}"
+
+
+def box_sides(d):
+    """The README's split of the sets other than the local turns: (higher, not shown to differ). A set whose interval
+    falls below zero has no wording yet, so it makes the row match nothing."""
+    s = {k: v for k, v in d["box_sets"].items() if k != "local_turns"}
+    higher = [k for k, v in s.items() if v["ci95_excludes_0"] and v["ci95"][0] > 0]
+    same = [k for k, v in s.items() if not v["ci95_excludes_0"]]
+    return (higher, same) if len(higher) + len(same) == len(s) and higher and same else None
+
+
+def box_headline(tag, d, nv):
+    """The Grux README's paragraph for such a tag: the local turns on the box, the sets it scored higher on and those
+    where the two builds are not shown to differ, S1's mail triage, the boxes named and which scored which sets, its fit
+    and the Mac mini run that stopped (its peak read before the stop), the gate, the date it was published, and that
+    vision was not tested; bans as on the card."""
     s, g = d["box_sets"], d["box_gate"]
     lt = s["local_turns"]
     n = len(d.get("boxes", [])) or 1
     box = machine_name(d["grux_local_machine"]) if d.get("grux_local_machine") else None
+    sides = box_sides(d)
+    triage = [x for k, x in box_worse(d) if k == "s1" and x.startswith(FAMILY_SAID["email_triage"] + " (")]
     return [("headline", f"{d['label']} line: the local turns on the box",
              rf"\bit got {said(lt['grux_local']['passes'])} of {lt['of']} on Grux (?:AI )?3\.3\.1's local turns against "
              rf"{said(lt['nvfp4_same_machine']['passes'])}\b"),
+            ("headline", f"{d['label']} line: the sets it scored higher on, and where the builds are not shown to differ",
+             (rf"\bagainst {said(lt['nvfp4_same_machine']['passes'])}, and scored higher on "
+              rf"{re.escape(box_sets_said(sides[0]))}; on {re.escape(sets_listed(sides[1]))} the two builds are not "
+              r"shown to differ\b") if sides else r"(?!)"),
+            ("worse", f"{d['label']} line: S1's mail triage",
+             rf"\bit is lower on S1's {re.escape(triage[0])}" if len(triage) == 1 else r"(?!)"),
+            ("headline", f"{d['label']} line: its peak read before the stop", box_peak_early(d)),
             ("headline", f"{d['label']} line: the boxes named",
              (rf"\bon a Linux {re.escape(box)}\b" if n == 1 else rf"\bon {WORDS[n]} Linux {re.escape(box)}es\b")
              if box else r"(?!)"),
@@ -1176,7 +1255,7 @@ def box_headline(tag, d):
             ("headline", f"{d['label']} line: the Mac mini run that stopped", box_stopped(d)),
             ("headline", f"{d['label']} line: the gate", re.escape(g["said"])),
             ("headline", f"{d['label']} line: vision", r"\bvision was not tested on this build\b")] + \
-        [("headline", f"{d['label']} line: {what}", rx) for what, rx in box_fit(d)] + box_bans(tag, d)
+        [("headline", f"{d['label']} line: {what}", rx) for what, rx in box_fit(d)] + box_bans(tag, d, nv)
 
 
 def box_allowed(d):
@@ -1225,8 +1304,9 @@ def expected(v1):
                "box": {}}
     for tag, d in t.items():
         if "box_sets" in d:   # a tag scored on training boxes, not a Mac (its machine is checked in baselines)
-            boxed += box_rows(tag, d, v1["machine"])
-            boxed_readme += box_headline(tag, d)
+            # t["4b"]: the tag whose weights it carries in nvfp4 (its layers_shared_with_4b), restated beside it
+            boxed += box_rows(tag, d, v1["machine"], t["4b"])
+            boxed_readme += box_headline(tag, d, t["4b"])
             allowed["box"][tag] = box_allowed(d)   # read by shape only in this tag's section or under its label
             allowed["gb"].add(f"{d['loaded_gb']:.2f}")   # its fresh load is the Mac mini's, like every other tag's
             continue
