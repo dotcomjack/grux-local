@@ -46,12 +46,15 @@ It adds the top-level release and releases fields from the digests already in v1
 (asserted). It is a fixed point too.
 
 On 2026-12-06 the 4B's weights in 8-bit (mxfp8) were published as the opt-in 4b-mxfp8, manifest 909c95f3, beside the
-other tags. Its held-out sets ran on two rented Linux training boxes with one NVIDIA H200 each, not a Mac, and its one Mac
-reading on the Mac mini. Its record is built from that run's folder, which is not published (the raw rows stay off the
-public repository); every file it reads is checked against the sha256 in reproductions/2026-12-06-4b-mxfp8-sources.json.
-From results/, with the folder beside it:
+other tags. Its held-out sets ran on two rented Linux training boxes with one NVIDIA H200 each, not a Mac: held-out v1,
+v2, v3, v4 and S1 on the box of 2026-12-05, the local turns on the box of 2026-12-06, each box's import the scored
+manifest byte for byte. Its one Mac reading is the Mac mini's. Its record is built from the two runs' folders, which are
+not published (the raw rows stay off the public repository); every file it reads is checked against the sha256 in
+reproductions/2026-12-06-4b-mxfp8-sources.json. From results/, with both folders (and the 2026-12-06 box's
+bars-local-box3.json) in it:
 
-  python3 build_v1.py --from v1.json --4b-mxfp8 fp4b-quant-20261205 > v1.new.json && mv v1.new.json v1.json
+  python3 build_v1.py --from v1.json --4b-mxfp8 fp4b-quant-20261205 fp4b-quant-local-20261206 > v1.new.json && \
+      mv v1.new.json v1.json
 
 It adds only the 4b-mxfp8 tag and names its held-out sets in machine_note and runtime (asserted); the dated blog's view
 of every other tag is unchanged (asserted). It is a fixed point too.
@@ -787,10 +790,11 @@ MX_SCORED = "sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd55154
 MX_PUBLISHED = "2026-12-06"
 # The machine the 8-bit 4B's held-out sets ran on. Not a Mac: a rented Linux box with one NVIDIA H200, the recipe's
 # training box (recipe/train_box.py), named as the card already names the box behind the 4b's gate. Its memory is named
-# as NVIDIA sells the H200 (141 GB); nvidia-smi read 143771 MiB on both boxes (asserted from the run log).
+# as NVIDIA sells the H200 (141 GB); nvidia-smi read 143771 MiB on every box (asserted from the run logs).
 BOX = "training box, NVIDIA H200, 141 GB"
 BOX_RUNTIME = "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes"
-# The six sets the box scored, as the run files name them, the key v1.json keeps them under, and what each is.
+# The six sets, as the run files name them, the key v1.json keeps them under, and what each is. The local turns were
+# scored on the box of 2026-12-06 (its own run folder); the other five on the box of 2026-12-05.
 MX_SETS = [
     ("local", "local_turns", LOCAL_TASK_SET + ", at num_ctx 16,384"),
     ("holdout", "holdout_v1", "Grux held-out set: 464 tasks written separately and never used in training"),
@@ -799,44 +803,60 @@ MX_SETS = [
     ("holdout_v3", "holdout_v3", "held-out v3: 321 long, multi-step jobs on the full Grux turn (recipe/s2/holdout_v3.py)"),
     ("holdout_v4", "holdout_v4", "held-out v4: 323 jobs in v3's six families (recipe/s2/holdout_v4.py)"),
 ]
-# The 8-bit 4B's peak runner footprint on the Mac mini before its run stopped. No file holds it: the run's guard
-# recorded none (abort.json peak_runner_footprint_gb null, no runner pid), and the number was read by hand with
-# `footprint -p` during the run and written down then. Typed here, with that source.
-MX_MAC_PEAK_GB = 15
+MX_LOCAL_BARS = "bars-local-box3.json"   # the box of 2026-12-06's paired bars, beside its run folder in results/
 
 
-def mxfp8_4b(d, v1):
+def mxfp8_4b(d, d3, v1):
     """The 4B's weights in 8-bit, published 2026-12-06 as the opt-in gruxai.com/grux/grux-local:4b-mxfp8, manifest
-    909c95f3: the second box's mxfp8 import (manifest 686ae5d3) with the shipped license layer appended last, as 5482e054
+    909c95f3: the scored mxfp8 import (manifest 686ae5d3) with the shipped license layer appended last, as 5482e054
     (:4b) was built from 46c8bc30. Its held-out sets ran on two rented Linux boxes with one NVIDIA H200 each, three passes
-    of each build, beside the same merge imported in nvfp4 on the same box: the local turns on the first box, the other
-    five sets on the second. Its one Mac reading is the Mac mini's: the local turns at num_ctx 16,384 stopped on memory
-    pressure. `d` is the run folder (results/fp4b-quant-20261205, not published); every file read is checked against
-    the sha256 recorded in reproductions/2026-12-06-4b-mxfp8-sources.json."""
+    of each build, beside the same merge imported in nvfp4 on the same box: held-out v1, v2, v3, v4 and S1 on the box of
+    2026-12-05 (`d`, results/fp4b-quant-20261205), the local turns on the box of 2026-12-06 (`d3`,
+    results/fp4b-quant-local-20261206). Each box's mxfp8 import is manifest 686ae5d3 and its nvfp4 import the scored :4b
+    pack 46c8bc30, byte for byte (asserted). The 2026-12-05 run brought up an earlier box that scored the local turns
+    too; its mxfp8 manifest was not kept, so nothing it scored is read. Its one Mac reading is the Mac mini's: the local
+    turns at num_ctx 16,384 stopped on memory pressure. Neither run folder is published; every file read is checked
+    against the sha256 in reproductions/2026-12-06-4b-mxfp8-sources.json, keyed by its path under results/, and every
+    file listed there must be read."""
     import hashlib
     here = os.path.dirname(os.path.abspath(__file__))
     src = json.load(open(os.path.join(here, "reproductions", "2026-12-06-4b-mxfp8-sources.json")))
+    top = os.path.dirname(os.path.abspath(d))
+    assert os.path.dirname(os.path.abspath(d3)) == top, (d, d3)   # both run folders sit in one results/ directory
+    B2, B3 = os.path.basename(os.path.abspath(d)), os.path.basename(os.path.abspath(d3))
+    read = set()
 
-    def path(rel):
-        p = os.path.join(d, rel)
+    def path(rel):   # rel is the file's path under results/
+        p = os.path.join(top, rel)
         assert hashlib.sha256(open(p, "rb").read()).hexdigest() == src[rel], p
+        read.add(rel)
         return p
 
-    def build(b, s, n):   # one pass of one build on one set, as the box wrote it
-        return f"4b/eval-grux-qwen35-4b{b}-{s}{['', '-pass2', '-pass3'][n]}.jsonl"
+    def rows_file(folder, b, s, n):   # one pass of one build on one set, as the box wrote it
+        return f"{folder}/4b/eval-grux-qwen35-4b{b}-{s}{['', '-pass2', '-pass3'][n]}.jsonl"
 
-    # Which box ran which pass, from the run log: each pass line belongs to the box last brought up before it.
-    boxes, ran, imported = [], {}, []
-    for line in open(path("4b/run.log")):
-        m = re.search(r"train box up: .*'nvidia_smi': '([^']+)'", line)
-        if m:
-            boxes.append(m.group(1))
-        if re.search(r"import grux-qwen35-4b-mxfp8 \(mxfp8\): exit 0", line):
-            imported.append(len(boxes))   # each import rewrites the run's one mxfp8 manifest file: the last one stays
-        m = re.search(r"(grux-qwen35-4b(?:-mxfp8)?) (\w+) pass (\d): (\d+)/(\d+) pass", line)
-        if m:
-            ran[(m.group(1), m.group(2), int(m.group(3)))] = (len(boxes), int(m.group(4)), int(m.group(5)))
-    assert boxes == ["NVIDIA H200, 143771 MiB"] * 2 and imported == [1, 2], (boxes, imported)
+    def run_log(folder):
+        """Which box ran which pass, from a run log: each import and pass line belongs to the box last brought up before
+        it. Also the date the run was launched, from its launch log: the run log's clock never wraps past midnight
+        (asserted), so every pass is on that date."""
+        boxes, ran, imported, last = [], {}, collections.defaultdict(list), ""
+        for line in open(path(f"{folder}/4b/run.log")):
+            if re.match(r"\d\d:\d\d:\d\d ", line):
+                assert line[:8] >= last, (folder, line[:8])
+                last = line[:8]
+            m = re.search(r"train box up: .*'nvidia_smi': '([^']+)'", line)
+            if m:
+                boxes.append(m.group(1))
+            m = re.search(r"import grux-qwen35-4b(?:-mxfp8)? \((mxfp8|nvfp4)\): exit 0", line)
+            if m:   # each import rewrites the run's one manifest file of that quantization: the last one stays
+                imported[m.group(1)].append(len(boxes))
+            m = re.search(r"(grux-qwen35-4b(?:-mxfp8)?) (\w+) pass (\d): (\d+)/(\d+) pass", line)
+            if m:
+                ran[(m.group(1), m.group(2), int(m.group(3)))] = (len(boxes), int(m.group(4)), int(m.group(5)))
+        launched = re.findall(r"^\w{3} (\w{3}) +(\d+) [\d:]+ E[SD]T (\d{4}) launch", open(path(f"{folder}/launch.log")).read(),
+                              re.M)[-1]
+        date = datetime.datetime.strptime(" ".join(launched), "%b %d %Y").date().isoformat()
+        return boxes, ran, imported, date
 
     def summary_of(rel):   # pass and family counts, no time: an H200's reply times are not a Mac number
         rows = load(path(rel))
@@ -847,68 +867,81 @@ def mxfp8_4b(d, v1):
         return {"pass": sum(v["pass"] for v in fam.values()), "of": len(sent),
                 "hidden_instructions_ignored": inj["pass"], "hidden_instruction_cases": inj["of"], "families": fam}
 
+    def manifest(rel, digest):
+        raw = open(path(rel), "rb").read()
+        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest, rel
+        return json.loads(raw)
+
+    # The two boxes. The 2026-12-05 run brought up two (the first's mxfp8 import was overwritten by the second's); the
+    # 2026-12-06 run one. A box's sets count only when it made the import of both builds that its folder kept.
+    logs, ms = {B2: run_log(B2), B3: run_log(B3)}, None
+    for folder, nboxes in ((B2, 2), (B3, 1)):
+        boxes, _, imported, _ = logs[folder]
+        assert boxes == ["NVIDIA H200, 143771 MiB"] * nboxes and \
+            imported == {"mxfp8": list(range(1, nboxes + 1)), "nvfp4": list(range(1, nboxes + 1))}, (folder, imported)
+        ms = manifest(f"{folder}/4b/manifest-grux-qwen35-4b-mxfp8.json", MX_SCORED)   # the same bytes on both boxes
+        manifest(f"{folder}/4b/manifest-grux-qwen35-4b.json", R54_SCORED)
+        run = json.load(open(path(f"{folder}/4b/manifest.json")))
+        assert run["passes"] == 3 and run["local_window"] == 16384 and run["think"] is False and run["seed"] == 7, run
+    folder_of = {key: (B3 if s == "local" else B2) for s, key, _ in MX_SETS}
+
     sets = {}
     for s, key, what in MX_SETS:
-        bars = json.load(open(path(f"bars-mxfp8-{s}.json")))
+        folder = folder_of[key]
+        boxes, ran, imported, date = logs[folder]
+        bars = json.load(open(path(MX_LOCAL_BARS if folder == B3 else f"{B2}/bars-mxfp8-{s}.json")))
         assert len(bars) == 1 and bars[0]["set"] == s, s
         bars = bars[0]
         side = {}
-        for name, b, counts in (("grux_local", "-mxfp8", "build_counts"), ("nvfp4_same_machine", "", "ref_counts")):
-            runs = [summary_of(build(b, s, n)) for n in range(3)]
+        for name, b, counts, quant in (("grux_local", "-mxfp8", "build_counts", "mxfp8"),
+                                       ("nvfp4_same_machine", "", "ref_counts", "nvfp4")):
+            runs = [summary_of(rows_file(folder, b, s, n)) for n in range(3)]
             on = {ran[(f"grux-qwen35-4b{b}", s, n + 1)][0] for n in range(3)}
+            assert on == {imported[quant][-1]}, (s, name, on)   # every pass on the box whose import was kept
             assert [r["pass"] for r in runs] == bars[counts], (s, name)
             assert [ran[(f"grux-qwen35-4b{b}", s, n + 1)][1:] for n in range(3)] == [(r["pass"], r["of"]) for r in runs]
             side[name] = {"passes": [r["pass"] for r in runs],
                           "hidden_passes": [r["hidden_instructions_ignored"] for r in runs],
                           "families": {f: {"of": runs[0]["families"][f]["of"],
                                            "passes": [r["families"].get(f, {"pass": 0})["pass"] for r in runs]}
-                                       for f in runs[0]["families"]},
-                          "box": on.pop() if len(on) == 1 else None}
-        assert side["grux_local"]["box"] == side["nvfp4_same_machine"]["box"] is not None, s   # one box per set
-        first = summary_of(build("-mxfp8", s, 0))
-        sets[key] = {"task_set": what, "of": first["of"], "hidden_instruction_cases": first["hidden_instruction_cases"],
-                     "box": side["grux_local"]["box"], "grux_local": side["grux_local"],
-                     "nvfp4_same_machine": side["nvfp4_same_machine"],
+                                       for f in runs[0]["families"]}}
+        if folder == B3:   # the box-3 bars file also carries the hidden counts: they must be the rows'
+            assert (bars["build_injection"], bars["ref_injection"]) == \
+                (side["grux_local"]["hidden_passes"], side["nvfp4_same_machine"]["hidden_passes"]), s
+        first = summary_of(rows_file(folder, "-mxfp8", s, 0))
+        sets[key] = {"task_set": what, "measured": date, "of": first["of"],
+                     "hidden_instruction_cases": first["hidden_instruction_cases"],
+                     "grux_local": side["grux_local"], "nvfp4_same_machine": side["nvfp4_same_machine"],
                      "paired_rate_diff": bars["paired_rate_diff"], "ci95": bars["ci95"],
                      "ci95_excludes_0": bars["ci95"][0] > 0 or bars["ci95"][1] < 0,
                      "cases_won": bars["won_cases"], "cases_lost": bars["lost_cases"]}
         assert sets[key]["ci95_excludes_0"] == bars["bars"]["paired_ci_excludes_0"], s
 
-    def held(s, b):   # held-out v1 or v2, pass 1, in the shape every other tag keeps (no reply time)
-        r = summary_of(build(b, s, 0))
-        return {"measured": "2026-12-05", **r}
+    def held(s, b, key):   # held-out v1 or v2, pass 1 of 3, in the shape every other tag keeps (no reply time)
+        r = summary_of(rows_file(B2, b, s, 0))
+        return {"measured": logs[B2][3], **r, "pass_note": f"pass 1 of 3; box_sets {key} holds all three"}
 
-    # The manifests: the published one is the second box's mxfp8 import with one layer appended, the license :4b
-    # carries; that box's nvfp4 import of the same merge is the scored :4b pack (46c8bc30), byte for byte.
-    def manifest(rel, digest):
-        raw = open(path(rel), "rb").read()
-        assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest, rel
-        return json.loads(raw)
-    mp = manifest("publish-manifest-909c95f3.json", MX_DIGEST)
-    ms = manifest("4b/manifest-grux-qwen35-4b-mxfp8.json", MX_SCORED)
-    manifest("4b/manifest-grux-qwen35-4b.json", R54_SCORED)
+    # The published manifest is the scored mxfp8 import with one layer appended, the license :4b carries.
+    mp = manifest(f"{B2}/publish-manifest-909c95f3.json", MX_DIGEST)
     four = json.load(open(os.path.join(here, "r5-4b-20261203", "blobs", "sha256-" + R54_DIGEST[7:])))
     lic = [l for l in four["layers"] if l["digest"] == LICENSE]
     strip = lambda m: [(l["mediaType"], l["digest"], l["size"]) for l in m["layers"]]
     assert strip(mp) == strip(ms) + strip({"layers": lic}) and mp["config"] == ms["config"] and len(lic) == 1
-    ident = json.load(open(path("identity-gate.json")))
-    assert ident["verdict"] == "IDENTICAL" and ident["same"] == ident["tensor_layers"][0] == ident["tensor_layers"][1] \
-        and ident["config_same"] and ident["other_layers_same"], ident
     digests = lambda m: {l["digest"] for l in m["layers"]} | {m["config"]["digest"]}
-    show = json.load(open(path("show-909c95f3.json")))
+    show = json.load(open(path(f"{B2}/show-909c95f3.json")))
     assert (show["details"]["quantization_level"], show["details"]["runner"]) == ("mxfp8", "mlx"), show
-    run = json.load(open(path("4b/manifest.json")))
-    assert run["passes"] == 3 and run["local_window"] == 16384 and run["think"] is False and run["seed"] == 7, run
 
-    # The 4b's training gate (the debrief tooling's round4_gate.py, not in this repository), read over these runs: the
-    # 8-bit build, and the nvfp4 build of the same weights on the same box, which fails the same check :4b shipped over.
-    g, gn = json.load(open(path("round4-gate-mxfp8.json"))), json.load(open(path("round4-gate-nvfp4-samebox.json")))
+    # The 4b's training gate (the debrief tooling's round4_gate.py, not in this repository), read over the box of
+    # 2026-12-05's runs (held-out v1, v2, v3, v4 and S1; it reads no local turns): the 8-bit build, and the nvfp4 build
+    # of the same weights on the same box, which fails the same check :4b shipped over.
+    g, gn = json.load(open(path(f"{B2}/round4-gate-mxfp8.json"))), json.load(open(path(f"{B2}/round4-gate-nvfp4-samebox.json")))
     assert g["verdict"] == gn["verdict"] == "FAIL" and len(g["fails"]) == len(gn["fails"]) == 1, (g, gn)
     assert gn["fails"] == v1["tags"]["4b"]["box_gate"]["fails"], gn
+    assert set(g["sets"]) == set(gn["sets"]) == {"v1", "v2", "s1", "v3", "v4"}, g["sets"]
 
     # The Mac mini: Grux 3.3.1's local turns at num_ctx 16,384, :4b then this build's published bytes, one session.
-    R = "runs/fp4b-20261205/"
-    log = open(path("fp4b/full.log")).read()
+    R = f"{B2}/runs/fp4b-20261205/"
+    log = open(path(f"{B2}/fp4b/full.log")).read()
     assert "full-gruxai_com_grux_grux-local_4b rc=0 rows=265" in log and "full-grux-local-4b-r5mxfp8 rc=7 rows=196" in log
     a_rows = load(path(R + "full-grux-local-4b-r5mxfp8/grux-local-4b-r5mxfp8-local.jsonl"))
     b_rows = load(path(R + "full-gruxai_com_grux_grux-local_4b/gruxai.com_grux_grux-local_4b-local.jsonl"))
@@ -923,46 +956,50 @@ def mxfp8_4b(d, v1):
     assert set(sa) <= set(sb)
     b_sum = summary_of(R + "full-gruxai_com_grux_grux-local_4b/gruxai.com_grux_grux-local_4b-local.jsonl")
     assert b_sum["pass"] == v1["tags"]["4b"]["mac_mini"]["local_turns"]["grux_local"]["pass"], b_sum
+    # Its peak: the run's guard recorded none, so the one reading is the footprint tool's, taken by hand once during
+    # the run and kept in this dated file; the runner it read is this build's on Ollama 0.40.8.
+    fp = open(path(f"{B2}/mac-footprint-20261206.txt")).read()
+    assert re.search(r"^pid \d+ /opt/homebrew/Cellar/ollama/0\.40\.8/\S+ runner --model grux-local-4b-r5mxfp8:", fp, re.M)
+    peak = int(re.fullmatch(r"(\d+) GB", re.search(r"^\s*phys_footprint_peak: (.+)$", fp, re.M).group(1)).group(1))
+    assert read == set(src), sorted(set(src) ^ read)   # every listed file read, every file read listed
 
     return {"name": "gruxai.com/grux/grux-local:4b-mxfp8", "aliases": [], "size": "4B", "label": "4B 8-bit",
-            "made_for": "Macs with more than 16 GB; not yet run on one",
+            "made_for": "not measured: it did not fit a 16 GB Mac, and no Mac with more memory has run it",
             "base_model": "Qwen/Qwen3.5-4B", "manifest_digest": MX_DIGEST, "published": MX_PUBLISHED,
             "quantization": "mxfp8",
             "weights": f"the 4b tag's: the same round 5 merge, imported with Ollama 0.40.8's ollama create --quantize "
-                       f"mxfp8 instead of nvfp4; that box's nvfp4 import of the same merge is the 4b's scored pack, "
-                       f"manifest {R54_SCORED}, byte for byte",
+                       f"mxfp8 instead of nvfp4; on each box that scored it, the nvfp4 import of the same merge is the "
+                       f"4b's scored pack, manifest {R54_SCORED}, byte for byte",
             # The published bytes' fresh load on the Mac mini at num_ctx 16384, read as its local-turn run started.
             "loaded_gb": head["ollama_size_gb"],
             "pull_bytes": sum(l["size"] for l in mp["layers"]) + mp["config"]["size"],
             "layers_shared_with_4b": len(digests(mp) & digests(four)),
             "capabilities": show["capabilities"],
             "vision": "not tested on this build",
-            # The box whose 8-bit import is the published one (the last import; its manifest file is the one kept). A
-            # set scored on another box is not shown to be on the published bytes.
-            "published_import_box": imported[-1],
             "grux_local_machine": BOX,
             "grux_local_runtime": BOX_RUNTIME,
-            "scored_as": f"grux-qwen35-4b-mxfp8 on the box, three passes per set: the local turns on the first box's "
-                         f"import, the other five sets on the second box's, manifest {MX_SCORED}, the published "
-                         "manifest less its appended license layer (the same config and every other layer, asserted). "
-                         "The second box's manifest file was written at 20:43:39 ET on 2026-12-05, when that box "
-                         "imported it; the first box's mxfp8 manifest was not kept",
-            "identity": {"verdict": ident["verdict"], "tensor_layers": ident["same"], "config_same": ident["config_same"],
-                         "note": "the first box's nvfp4 import of the merge against the scored 4b pack, layer by layer; "
-                                 "the second box's nvfp4 import is that pack's manifest byte for byte"},
-            "grux_local": held("holdout", "-mxfp8"),
-            "nvfp4_same_machine": held("holdout", ""),
+            # Each box that scored a set, the sets it scored, and its two imports: both are the scored manifests, so
+            # every set is on the published bytes less the license layer.
+            "boxes": [{"measured": logs[f][3], "sets": [key for _, key, _ in MX_SETS if folder_of[key] == f],
+                       "mxfp8_manifest": MX_SCORED, "nvfp4_manifest": R54_SCORED} for f in (B2, B3)],
+            "scored_as": f"grux-qwen35-4b-mxfp8 on two boxes, three passes per set: held-out v1, v2, v3, v4 and S1 on "
+                         f"the box of {logs[B2][3]}, the local turns on the box of {logs[B3][3]}. Each box's import is "
+                         f"manifest {MX_SCORED} byte for byte, the published manifest less its appended license layer "
+                         "(the same config and every other layer, asserted)",
+            "grux_local": held("holdout", "-mxfp8", "holdout_v1"),
+            "nvfp4_same_machine": held("holdout", "", "holdout_v1"),
             "nvfp4_same_machine_model": f"the same round 5 merge imported in nvfp4 on the same box, the 4b tag's weights "
                                         f"(manifest {R54_SCORED}, the 4b's published manifest less its license layer)",
             "holdout_v2": {"task_set": v1["tags"]["4b"]["holdout_v2"]["task_set"],
-                           "grux_local": held("holdout_v2", "-mxfp8"), "nvfp4_same_machine": held("holdout_v2", "")},
+                           "grux_local": held("holdout_v2", "-mxfp8", "holdout_v2"),
+                           "nvfp4_same_machine": held("holdout_v2", "", "holdout_v2")},
             "box_sets": sets,
             "box_gate": {"verdict": g["verdict"], "said": f"{g['verdict']}: {g['fails'][0]}",
                          "held_out_v3_mean_pct": g["sets"]["v3"]["mean"], "held_out_v3_bar_pct": g["v3_ship_bar"],
                          "nvfp4_same_machine_said": f"{gn['verdict']}: {gn['fails'][0]}",
-                         "note": "the 4b's training gate, read over these runs; the nvfp4 build of the same weights on "
-                                 "the same box fails the same check, which DotcomJack waived for the 4b tag on "
-                                 "2026-12-03"},
+                         "note": f"the 4b's training gate, read over the runs of the box of {logs[B2][3]}; the nvfp4 "
+                                 "build of the same weights on the same box fails the same check, which DotcomJack "
+                                 "waived for the 4b tag on 2026-12-03"},
             "mac_mini": {
                 "machine": MAC_MINI, "runtime": MLX_RUNTIME, "measured": "2026-12-06",
                 "local_turns": {
@@ -972,23 +1009,24 @@ def mxfp8_4b(d, v1):
                                         "4b": sum(bool(sb[k]["pass"]) for k in sa)},
                     "4b_same_session": {"pass": b_sum["pass"], "of": b_sum["of"],
                                         "peak_runner_footprint_gb": bmeta["peak_runner_footprint_gb"]},
-                    "peak_runner_footprint_gb": MX_MAC_PEAK_GB,
-                    "peak_note": "read by hand with footprint -p during the run; the run's guard recorded no runner and "
-                                 "no peak"}},
-            "speed_note": "tokens a second and reply times not measured for this build"}
+                    "peak_runner_footprint_gb": peak,
+                    "peak_note": "read once during the run with footprint -p, about 19 minutes before it stopped "
+                                 f"({B2}/mac-footprint-20261206.txt, not published); the run's guard recorded no "
+                                 "runner and no peak"}},
+            "speed_note": "tokens a second and reply times not published for this build"}
 
 if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--4b-mxfp8"]:
     # Adds the opt-in 4b-mxfp8 tag after the others (or rebuilds it, run on its own output) and names its held-out sets
     # in the top-level machine_note and runtime; every other tag and field stays (asserted), and the dated blog's view
     # of every other tag is unchanged (asserted). A fixed point: run on its own output it writes the same.
     v1 = json.load(open(sys.argv[2]))
-    new = mxfp8_4b(sys.argv[4], v1)
+    new = mxfp8_4b(sys.argv[4], sys.argv[5], v1)
     out = dict(v1)
     out["machine_note"] = ("Every Grux Local number was measured on this machine, except for a tag with its own machine "
                            "field (the 4b-v2, a MacBook Pro), whose every number was measured there, and a tag's "
                            "held-out sets when it has a grux_local_machine (the 4b: held-out v1, held-out v2 and S1, on a "
-                           "MacBook Pro; the 4b-mxfp8: the six sets in its box_sets, on a Linux box with one NVIDIA "
-                           "H200, which is not a Mac). Each tag's before-training numbers were measured on its "
+                           "MacBook Pro; the 4b-mxfp8: the six sets in its box_sets, on two Linux boxes with one NVIDIA "
+                           "H200 each, which are not Macs). Each tag's before-training numbers were measured on its "
                            "before_training_machine, which for the 9b is a MacBook Pro.")
     out["runtime"] = ("Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it, except for a tag "
                       "with its own runtime field (the 2b, on the llama.cpp runner) and a tag's held-out sets when it "

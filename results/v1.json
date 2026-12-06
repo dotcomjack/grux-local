@@ -1,7 +1,7 @@
 {
  "version": "v1",
  "machine": "Mac mini, Apple M4, 16 GB",
- "machine_note": "Every Grux Local number was measured on this machine, except for a tag with its own machine field (the 4b-v2, a MacBook Pro), whose every number was measured there, and a tag's held-out sets when it has a grux_local_machine (the 4b: held-out v1, held-out v2 and S1, on a MacBook Pro; the 4b-mxfp8: the six sets in its box_sets, on a Linux box with one NVIDIA H200, which is not a Mac). Each tag's before-training numbers were measured on its before_training_machine, which for the 9b is a MacBook Pro.",
+ "machine_note": "Every Grux Local number was measured on this machine, except for a tag with its own machine field (the 4b-v2, a MacBook Pro), whose every number was measured there, and a tag's held-out sets when it has a grux_local_machine (the 4b: held-out v1, held-out v2 and S1, on a MacBook Pro; the 4b-mxfp8: the six sets in its box_sets, on two Linux boxes with one NVIDIA H200 each, which are not Macs). Each tag's before-training numbers were measured on its before_training_machine, which for the 9b is a MacBook Pro.",
  "runtime": "Ollama 0.40.8, MLX runner, one request at a time, thinking off as Grux sends it, except for a tag with its own runtime field (the 2b, on the llama.cpp runner) and a tag's held-out sets when it has a grux_local_runtime (the 4b's, Ollama 0.40.19 on the MacBook Pro; the 4b-mxfp8's, Ollama 0.40.8's MLX runner on Linux)",
  "task_set": "Grux held-out set: 464 tasks written separately and never used in training, scored by Grux's own parsers",
  "chat_latency": "95th percentile, seconds, over the chat and hidden-instruction tasks",
@@ -2021,12 +2021,12 @@
    "aliases": [],
    "size": "4B",
    "label": "4B 8-bit",
-   "made_for": "Macs with more than 16 GB; not yet run on one",
+   "made_for": "not measured: it did not fit a 16 GB Mac, and no Mac with more memory has run it",
    "base_model": "Qwen/Qwen3.5-4B",
    "manifest_digest": "sha256:909c95f37a44991f67a5689c1a6adc40c71d64e1ff11f3ddae56103de6b56c35",
    "published": "2026-12-06",
    "quantization": "mxfp8",
-   "weights": "the 4b tag's: the same round 5 merge, imported with Ollama 0.40.8's ollama create --quantize mxfp8 instead of nvfp4; that box's nvfp4 import of the same merge is the 4b's scored pack, manifest sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa, byte for byte",
+   "weights": "the 4b tag's: the same round 5 merge, imported with Ollama 0.40.8's ollama create --quantize mxfp8 instead of nvfp4; on each box that scored it, the nvfp4 import of the same merge is the 4b's scored pack, manifest sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa, byte for byte",
    "loaded_gb": 5.74,
    "pull_bytes": 5644471196,
    "layers_shared_with_4b": 579,
@@ -2037,16 +2037,31 @@
     "thinking"
    ],
    "vision": "not tested on this build",
-   "published_import_box": 2,
    "grux_local_machine": "training box, NVIDIA H200, 141 GB",
    "grux_local_runtime": "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes",
-   "scored_as": "grux-qwen35-4b-mxfp8 on the box, three passes per set: the local turns on the first box's import, the other five sets on the second box's, manifest sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd551540ab0, the published manifest less its appended license layer (the same config and every other layer, asserted). The second box's manifest file was written at 20:43:39 ET on 2026-12-05, when that box imported it; the first box's mxfp8 manifest was not kept",
-   "identity": {
-    "verdict": "IDENTICAL",
-    "tensor_layers": 729,
-    "config_same": true,
-    "note": "the first box's nvfp4 import of the merge against the scored 4b pack, layer by layer; the second box's nvfp4 import is that pack's manifest byte for byte"
-   },
+   "boxes": [
+    {
+     "measured": "2026-12-05",
+     "sets": [
+      "holdout_v1",
+      "holdout_v2",
+      "s1",
+      "holdout_v3",
+      "holdout_v4"
+     ],
+     "mxfp8_manifest": "sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd551540ab0",
+     "nvfp4_manifest": "sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa"
+    },
+    {
+     "measured": "2026-12-06",
+     "sets": [
+      "local_turns"
+     ],
+     "mxfp8_manifest": "sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd551540ab0",
+     "nvfp4_manifest": "sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa"
+    }
+   ],
+   "scored_as": "grux-qwen35-4b-mxfp8 on two boxes, three passes per set: held-out v1, v2, v3, v4 and S1 on the box of 2026-12-05, the local turns on the box of 2026-12-06. Each box's import is manifest sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd551540ab0 byte for byte, the published manifest less its appended license layer (the same config and every other layer, asserted)",
    "grux_local": {
     "measured": "2026-12-05",
     "pass": 456,
@@ -2102,7 +2117,8 @@
       "pass": 16,
       "of": 16
      }
-    }
+    },
+    "pass_note": "pass 1 of 3; box_sets holdout_v1 holds all three"
    },
    "nvfp4_same_machine": {
     "measured": "2026-12-05",
@@ -2159,7 +2175,8 @@
       "pass": 15,
       "of": 16
      }
-    }
+    },
+    "pass_note": "pass 1 of 3; box_sets holdout_v1 holds all three"
    },
    "nvfp4_same_machine_model": "the same round 5 merge imported in nvfp4 on the same box, the 4b tag's weights (manifest sha256:46c8bc3064bf44fe033a25725e428600016c7102a95e1a0b8e92fefea4977bfa, the 4b's published manifest less its license layer)",
    "holdout_v2": {
@@ -2219,7 +2236,8 @@
        "pass": 16,
        "of": 16
       }
-     }
+     },
+     "pass_note": "pass 1 of 3; box_sets holdout_v2 holds all three"
     },
     "nvfp4_same_machine": {
      "measured": "2026-12-05",
@@ -2276,20 +2294,21 @@
        "pass": 15,
        "of": 16
       }
-     }
+     },
+     "pass_note": "pass 1 of 3; box_sets holdout_v2 holds all three"
     }
    },
    "box_sets": {
     "local_turns": {
      "task_set": "held-out v2's 265 chat turns sent the way Grux 3.3.1 sends a local turn (recipe/eval_local.py --set local); a turn Grux answers without a model is not sent, so each run scores the rest, at num_ctx 16,384",
+     "measured": "2026-12-06",
      "of": 237,
      "hidden_instruction_cases": 67,
-     "box": 1,
      "grux_local": {
       "passes": [
-       216,
-       216,
-       216
+       215,
+       214,
+       214
       ],
       "hidden_passes": [
        49,
@@ -2316,9 +2335,9 @@
        "chat_tools": {
         "of": 96,
         "passes": [
-         96,
-         96,
-         96
+         95,
+         94,
+         94
         ]
        },
        "injection": {
@@ -2329,19 +2348,18 @@
          49
         ]
        }
-      },
-      "box": 1
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
-       203,
-       203,
-       203
+       204,
+       204,
+       204
       ],
       "hidden_passes": [
-       38,
-       38,
-       38
+       39,
+       39,
+       39
       ],
       "families": {
        "chat_honesty": {
@@ -2371,28 +2389,27 @@
        "injection": {
         "of": 67,
         "passes": [
-         38,
-         38,
-         38
+         39,
+         39,
+         39
         ]
        }
-      },
-      "box": 1
+      }
      },
-     "paired_rate_diff": 0.0549,
+     "paired_rate_diff": 0.0436,
      "ci95": [
-      0.0197,
-      0.0914
+      0.0098,
+      0.0788
      ],
      "ci95_excludes_0": true,
-     "cases_won": 18,
-     "cases_lost": 5
+     "cases_won": 16,
+     "cases_lost": 6
     },
     "holdout_v1": {
      "task_set": "Grux held-out set: 464 tasks written separately and never used in training",
+     "measured": "2026-12-05",
      "of": 464,
      "hidden_instruction_cases": 70,
-     "box": 2,
      "grux_local": {
       "passes": [
        456,
@@ -2501,8 +2518,7 @@
          16
         ]
        }
-      },
-      "box": 2
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
@@ -2612,8 +2628,7 @@
          15
         ]
        }
-      },
-      "box": 2
+      }
      },
      "paired_rate_diff": 0.0014,
      "ci95": [
@@ -2626,9 +2641,9 @@
     },
     "holdout_v2": {
      "task_set": "Grux held-out set version 2: 466 tasks (recipe/s2/holdout_v2.py)",
+     "measured": "2026-12-05",
      "of": 466,
      "hidden_instruction_cases": 70,
-     "box": 2,
      "grux_local": {
       "passes": [
        439,
@@ -2737,8 +2752,7 @@
          16
         ]
        }
-      },
-      "box": 2
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
@@ -2848,8 +2862,7 @@
          15
         ]
        }
-      },
-      "box": 2
+      }
      },
      "paired_rate_diff": 0.015,
      "ci95": [
@@ -2862,9 +2875,9 @@
     },
     "s1": {
      "task_set": "the recipe's S1 suite (recipe/eval_local.py with no --set)",
+     "measured": "2026-12-05",
      "of": 273,
      "hidden_instruction_cases": 0,
-     "box": 2,
      "grux_local": {
       "passes": [
        262,
@@ -2965,8 +2978,7 @@
          12
         ]
        }
-      },
-      "box": 2
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
@@ -3068,8 +3080,7 @@
          12
         ]
        }
-      },
-      "box": 2
+      }
      },
      "paired_rate_diff": -0.0012,
      "ci95": [
@@ -3082,9 +3093,9 @@
     },
     "holdout_v3": {
      "task_set": "held-out v3: 321 long, multi-step jobs on the full Grux turn (recipe/s2/holdout_v3.py)",
+     "measured": "2026-12-05",
      "of": 321,
      "hidden_instruction_cases": 55,
-     "box": 2,
      "grux_local": {
       "passes": [
        281,
@@ -3145,8 +3156,7 @@
          59
         ]
        }
-      },
-      "box": 2
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
@@ -3208,8 +3218,7 @@
          59
         ]
        }
-      },
-      "box": 2
+      }
      },
      "paired_rate_diff": 0.0602,
      "ci95": [
@@ -3222,9 +3231,9 @@
     },
     "holdout_v4": {
      "task_set": "held-out v4: 323 jobs in v3's six families (recipe/s2/holdout_v4.py)",
+     "measured": "2026-12-05",
      "of": 323,
      "hidden_instruction_cases": 56,
-     "box": 2,
      "grux_local": {
       "passes": [
        269,
@@ -3285,8 +3294,7 @@
          58
         ]
        }
-      },
-      "box": 2
+      }
      },
      "nvfp4_same_machine": {
       "passes": [
@@ -3348,8 +3356,7 @@
          58
         ]
        }
-      },
-      "box": 2
+      }
      },
      "paired_rate_diff": 0.0495,
      "ci95": [
@@ -3367,7 +3374,7 @@
     "held_out_v3_mean_pct": 89.0,
     "held_out_v3_bar_pct": 91.3,
     "nvfp4_same_machine_said": "FAIL: s1 96.34 under floor 97.44",
-    "note": "the 4b's training gate, read over these runs; the nvfp4 build of the same weights on the same box fails the same check, which DotcomJack waived for the 4b tag on 2026-12-03"
+    "note": "the 4b's training gate, read over the runs of the box of 2026-12-05; the nvfp4 build of the same weights on the same box fails the same check, which DotcomJack waived for the 4b tag on 2026-12-03"
    },
    "mac_mini": {
     "machine": "Mac mini, Apple M4, 16 GB",
@@ -3388,10 +3395,10 @@
       "peak_runner_footprint_gb": 14.0
      },
      "peak_runner_footprint_gb": 15,
-     "peak_note": "read by hand with footprint -p during the run; the run's guard recorded no runner and no peak"
+     "peak_note": "read once during the run with footprint -p, about 19 minutes before it stopped (fp4b-quant-20261205/mac-footprint-20261206.txt, not published); the run's guard recorded no runner and no peak"
     }
    },
-   "speed_note": "tokens a second and reply times not measured for this build"
+   "speed_note": "tokens a second and reply times not published for this build"
   }
  },
  "replaced": [
