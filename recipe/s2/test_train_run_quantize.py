@@ -164,14 +164,38 @@ with tempfile.TemporaryDirectory() as rd:
           [m for _, m in box.client.posts] == ["grux-qwen35-4b", "grux-qwen35-4b-mxfp8", "grux-qwen35-4b-bf16"],
           str(box.client.posts))
 
-with tempfile.TemporaryDirectory() as rd:   # an import that fails stops the box before any scoring
+with tempfile.TemporaryDirectory() as rd:   # a type Ollama refuses costs its own scores only
     FakeBox.instances, scored_calls[:] = [], []
     FakeBox.fail_on = "--quantize mxfp8"
     st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
     FakeBox.fail_on = None
-    c = creates(FakeBox.instances[-1])
-    check("a failed import ends the box naming it", st == "import grux-qwen35-4b-mxfp8 failed", st)
-    check("... with no later import and no scoring", len(c) == 2 and scored_calls == [], f"{c} {scored_calls}")
+    box = FakeBox.instances[-1]
+    c = creates(box)
+    check("a refused import ends the run not done, naming it", st == "import grux-qwen35-4b-mxfp8 failed", st)
+    check("... the other two builds are still imported and scored",
+          len(c) == 3 and scored_calls == [("grux-qwen35-4b", ["local"]), ("grux-qwen35-4b-bf16", ["local"])],
+          f"{c} {scored_calls}")
+    check("... the refused build is never warmed and has no manifest file",
+          "grux-qwen35-4b-mxfp8" not in [m for _, m in box.client.posts]
+          and not os.path.exists(os.path.join(rd, "manifest-grux-qwen35-4b-mxfp8.json")), str(box.client.posts))
+    check("... each build is scored before the next is imported",
+          box.cmds.index(c[1]) > box.cmds.index(c[0]) and len(box.client.posts) == 2, str(box.cmds))
+
+with tempfile.TemporaryDirectory() as rd:   # --pull brings the first type's model, and not when it was refused
+    FakeBox.instances, scored_calls[:] = [], []
+    pulls = []
+    real_pull = t.pull_model
+    t.pull_model = lambda box, name, run_dir: pulls.append(name) or "pulled"
+    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd, "grux-qwen35-4b", "b")
+    check("--pull brings the first --quantize type's trained model",
+          pulls == ["grux-qwen35-4b-mxfp8"] and json.load(open(os.path.join(rd, "pull.json")))["model"] == "grux-qwen35-4b-mxfp8",
+          str(pulls))
+    pulls[:] = []
+    FakeBox.fail_on = "--quantize mxfp8"
+    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd, "grux-qwen35-4b", "b")
+    FakeBox.fail_on = None
+    t.pull_model = real_pull
+    check("... and pulls nothing when that type was refused", pulls == [] and st.startswith("import "), f"{pulls} {st}")
 
 with tempfile.TemporaryDirectory() as rd:   # a manifest that cannot be read does not fail a scored run
     FakeBox.instances, scored_calls[:] = [], []
@@ -219,6 +243,13 @@ check("... before manifest.json is written", not os.path.exists(os.path.join(rd,
 rc, rd = main_rc("--sets", "local,bogus")
 check("main: an unknown --sets name exits 8 before manifest.json", rc == 8 and not os.path.exists(
     os.path.join(rd, "manifest.json")), str(rc))
+seen = []
+real_pre = t.preflight_sets
+t.preflight_sets = lambda names=None: seen.append(names) or ["stub refusal"]
+rc, rd = main_rc("--sets", "local,s1")
+t.preflight_sets = real_pre
+check("main: the scoring preflight checks only the --sets named, in scoring order",
+      seen == [["s1", "local"]] and rc == 4, f"{seen} {rc}")
 rc, rd = main_rc("--quantize", "nvfp4,mxfp8", "--sets", "local", "--until", "train")
 check("main: good values get past both checks to the meter refusal (no --meter)",
       isinstance(rc, str) and "no spend meter" in rc, str(rc))

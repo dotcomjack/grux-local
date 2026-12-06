@@ -474,19 +474,20 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 return "done", (time.time() - t0) / 3600 * price
             quants = getattr(a, "quants", None) or ["nvfp4"]
             builds = build_list(tag, base_tag, a.skip_base, quants)
-            for name, src, q in builds:
+            client = box.ollama()
+            every = sets_for(HF_TIER.get(a.model))
+            sets = {n: every[n] for n in (getattr(a, "set_names", None) or every)}
+            failed = []   # a type Ollama refuses costs its own scores only: the builds that import are still scored
+            for name, src, q in builds:   # each build imported, then scored, before the next one is imported
                 box.sh(f"printf '{MODELFILE.format(src=src)}' > /workspace/Modelfile.{name}", timeout=60)
                 flag = "" if q == "none" else f" --quantize {q}"
                 code, out = box.run_long(f"create-{name}", f"ollama create {name} -f /workspace/Modelfile.{name}{flag}",
                                          max_s=1800, poll_s=10)
                 log(f"import {name} ({q}): exit {code} {out.strip().splitlines()[-2:] if out.strip() else ''}", run_dir)
                 if code != 0:
-                    return f"import {name} failed", (time.time() - t0) / 3600 * price
+                    failed.append(name)
+                    continue
                 save_manifest(box, name, run_dir)
-            client = box.ollama()
-            every = sets_for(HF_TIER.get(a.model))
-            sets = {n: every[n] for n in (getattr(a, "set_names", None) or every)}
-            for name, _, q in builds:
                 w0 = time.time()
                 client.post("/api/chat", {"model": name, "stream": False, "think": False,
                                           "messages": [{"role": "user", "content": "hi"}],
@@ -494,13 +495,15 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 log(f"{name}: warm in {time.time() - w0:.0f} s (the first {q} call loads it and compiles kernels)",
                     run_dir)
                 score_model(client, name, run_dir, a.parallel, a.passes, sets=sets)
-            if a.pull:   # only the trained model: a base pack is the public base, never worth the disk (Pro, 2026-11-17)
-                pulled = pull_model(box, quant_name(tag, quants[0]), run_dir)   # the first --quantize type's
+            pull_name = quant_name(tag, quants[0])   # --pull brings the first --quantize type's trained model
+            if a.pull and pull_name not in failed:   # only the trained model: a base pack is the public base (Pro, 11-17)
+                pulled = pull_model(box, pull_name, run_dir)
                 try:   # a record of the pull must never fail a scored run either
-                    json.dump({"model": quant_name(tag, quants[0]), "pull": pulled},
-                              open(os.path.join(run_dir, "pull.json"), "w"))
+                    json.dump({"model": pull_name, "pull": pulled}, open(os.path.join(run_dir, "pull.json"), "w"))
                 except OSError as e:
                     log(f"pull.json not written ({e}); pull: {pulled}", run_dir)
+            if failed:   # not done: the run ends non-zero, naming the first refused import; the other scores stand
+                return f"import {failed[0]} failed", (time.time() - t0) / 3600 * price
             return "done", (time.time() - t0) / 3600 * price
         except Exception as e:
             why = f"{type(e).__name__}: {str(e)[:300]}"
