@@ -495,9 +495,9 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                 log(f"{name}: warm in {time.time() - w0:.0f} s (the first {q} call loads it and compiles kernels)",
                     run_dir)
                 score_model(client, name, run_dir, a.parallel, a.passes, sets=sets)
-            pull_name = quant_name(tag, quants[0])   # --pull brings the first --quantize type's trained model
-            if a.pull and pull_name not in failed:   # only the trained model: a base pack is the public base (Pro, 11-17)
-                pulled = pull_model(box, pull_name, run_dir)
+            if a.pull:   # only the trained model: a base pack is the public base, never worth the disk (Pro, 2026-11-17)
+                pull_name = quant_name(tag, quants[0])   # the first --quantize type's, when Ollama imported it
+                pulled = "skipped: its import failed" if pull_name in failed else pull_model(box, pull_name, run_dir)
                 try:   # a record of the pull must never fail a scored run either
                     json.dump({"model": pull_name, "pull": pulled}, open(os.path.join(run_dir, "pull.json"), "w"))
                 except OSError as e:
