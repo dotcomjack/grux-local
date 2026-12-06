@@ -54,6 +54,10 @@
        "The gate. It replaces no tag. The training gate that :4b shipped over, read over the December 5 box's runs, reads FAIL: s1 96.21 under floor 97.44 for the 8-bit build, which also missed that gate's held-out v3 bar, 89.0% against 91.3%. For the nvfp4 build of the same weights on the same box it reads FAIL: s1 96.34 under floor 97.44, the result DotcomJack waived for :4b on December 3, 2026 (see [The 4B, round 5](#the-4b-round-5)). DotcomJack chose to publish the 8-bit build as an opt-in tag on December 6, 2026.",
        "On a 16 GB Mac. On the 16 GB Mac mini (Apple M4), Ollama 0.40.8, num_ctx 16,384, on December 6, 2026, :4b ran all 237 of Grux 3.3.1's local turns, 205 right, with a runner peak footprint of 14.0 GB as macOS's footprint tool measured it. The 8-bit build's published bytes then hit critical memory pressure after 171 of the 237, with a runner footprint peak of 15 GB, read once during the run with footprint -p, about 19 minutes before it stopped; the run's own guard recorded none. On the 171 tasks both scored, it got 168 right and :4b 167. Tokens a second and reply times are not published for this build.",
        "Every number here is in [results/v1.json](results/v1.json) under 4b-mxfp8, built from the run files, and the dated footprint reading, whose sha256 are in [results/reproductions/2026-12-06-4b-mxfp8-sources.json](results/reproductions/2026-12-06-4b-mxfp8-sources.json); those files are not published."
+      ],
+      "next": [
+       "h2",
+       "Held-out v3, for a bigger tier"
       ]
      }
     ],
@@ -70,6 +74,10 @@
       "to": "region",
       "blocks": [
        "4B 8-bit, opt-in. Since December 6, 2026, gruxai.com/grux/grux-local:4b-mxfp8 serves the current 4B's weights in 8-bit (mxfp8) instead of nvfp4; :4b and latest are unchanged. Scored three times on each build on two Linux training boxes with one NVIDIA H200 each, not a Mac, beside the nvfp4 import of the same weights on the same box, it got 215, 214 and 214 of 237 on Grux 3.3.1's local turns against 204, and scored higher on held-out v3 and v4; on held-out v1, held-out v2 and the S1 suite the two builds are not shown to differ, and it is lower on S1's mail triage (16 against 18 of 20). The S1 suite and held-out v1, v2, v3 and v4 ran on one box on December 5, 2026, and the local turns on another on December 6, 2026; on each box the 8-bit import is the published manifest less its license layer, byte for byte. It did not fit a 16 GB Mac at Grux's 16K window: on the 16 GB Mac mini it hit critical memory pressure after 171 of Grux 3.3.1's 237 local turns, with a runner footprint peak of 15 GB, read once during the run, about 19 minutes before it stopped, so the real peak may be higher. No Mac with more memory has run it yet, so its fit on a bigger Mac is not measured, and 16 GB Macs keep :4b; vision was not tested on this build. The training gate :4b shipped over reads FAIL: s1 96.21 under floor 97.44 for it. Every number, and every place it is worse, is in the [model card](https://github.com/dotcomjack/grux-local#4b-8-bit-opt-in)."
+      ],
+      "next": [
+       "lead",
+       "The 2B, rebuilt."
       ]
      }
     ],
@@ -125,6 +133,10 @@
        "Paired by task across the three passes, the 95% interval of the 8-bit build's gain in share right excludes zero on the local turns (+1.0 to +7.9 points), held-out v3 (+2.5 to +9.8) and held-out v4 (+2.0 to +8.0). It includes zero on held-out v1 (-1.0 to +1.3), held-out v2 (-0.6 to +3.9) and S1 (-1.5 to +1.2), so on those three sets the two builds are not shown to differ.",
        "It replaces no tag. The training gate the 4B shipped over reads FAIL: s1 96.21 under floor 97.44 for the 8-bit build, which also missed that gate's held-out v3 bar, 89.0% against 91.3%. For the nvfp4 build of the same weights on the same box it reads FAIL: s1 96.34 under floor 97.44, the result waived for the 4B.",
        "On the 16 GB Mac mini, Ollama 0.40.8, num_ctx 16,384, the 4B ran all 237 of Grux AI 3.3.1's local turns, 205 right, with a runner peak footprint of 14.0 GB. The 8-bit build's published bytes then hit critical memory pressure after 171 of the 237, with a runner footprint peak of 15 GB, read once during the run, about 19 minutes before it stopped, so the real peak may be higher. On the 171 tasks both scored, it got 168 right and :4b 167. Tokens a second and reply times are not published for this build. Every place it scored lower than the nvfp4 build is in the model card."
+      ],
+      "next": [
+       "h2",
+       "Use it with Grux AI today"
       ]
      }
     ],
@@ -155,6 +167,10 @@
        "68 of 70",
        "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes. Raw JSON: v1.json.",
        "grux-local:4b-mxfp8 is the current 4B's weights in 8-bit, scored three times on each set on a Linux training box with an NVIDIA H200, not a Mac; all three passes gave the count shown. It did not fit a 16 GB Mac at Grux's 16K window, so 16 GB Macs keep :4b; its fit on a bigger Mac is not measured. The training gate the 4B shipped over reads FAIL: s1 96.21 under floor 97.44 for it. Its comparison with the same weights in nvfp4 on that box is on the Grux Local answer page."
+      ],
+      "next": [
+       "h3",
+       "On the training box, NVIDIA H200, 141 GB: held-out set v2, 466 tasks"
       ]
      },
      {
@@ -177,7 +193,11 @@
        "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes. Raw JSON: v1.json.",
        "grux-local:4b-mxfp8 is the current 4B's weights in 8-bit, scored three times on each set on a Linux training box with an NVIDIA H200, not a Mac; all three passes gave the count shown. It did not fit a 16 GB Mac at Grux's 16K window, so 16 GB Macs keep :4b; its fit on a bigger Mac is not measured. The training gate the 4B shipped over reads FAIL: s1 96.21 under floor 97.44 for it. Its comparison with the same weights in nvfp4 on that box is on the Grux Local answer page."
       ],
-      "tail": "The same Ollama tag,"
+      "tail": "The same Ollama tag,",
+      "next": [
+       "h2",
+       "Every result file"
+      ]
      }
     ],
     "outside": [

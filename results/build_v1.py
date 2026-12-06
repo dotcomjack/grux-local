@@ -1358,6 +1358,11 @@ def frozen_text(v1, sha):
         # them up to the next heading must open with that note's fixed words, so a block added there still fails.
         board[-1]["to"] = "blocks"
         board[-1]["tail"] = "The same Ollama tag,"
+        # What must come right after each section ("next", kind and words): a block added between a section and what
+        # follows it today (a new heading of any level, a paragraph) then fails, wherever its own section would end.
+        for k, sec in enumerate(board[:-1]):
+            sec["next"] = ["h3", board[k + 1]["opens"]]
+        board[-1]["next"] = ["h2", "Every result file"]   # after the tail notes
         board_out = [
             "Grux Local is our own model, trained for exactly these jobs, so it is expected to score higher than the "
             "stock build it starts from. These tables show what training did, each on one machine, apart from the "
@@ -1374,11 +1379,14 @@ def frozen_text(v1, sha):
         ]
         N = check.frozen_norm
         out[tag] = {
-            "card": {"sections": [{"opens": card[0], "to": "region", "blocks": [N(x) for x in card]}],
+            "card": {"sections": [{"opens": card[0], "to": "region", "blocks": [N(x) for x in card],
+                                   "next": ["h2", "Held-out v3, for a bigger tier"]}],
                      "outside": [N(x) for x in card_out]},
-            "readme": {"sections": [{"opens": f"{L}, opt-in.", "to": "region", "blocks": [N(x) for x in readme]}],
+            "readme": {"sections": [{"opens": f"{L}, opt-in.", "to": "region", "blocks": [N(x) for x in readme],
+                                     "next": ["lead", "The 2B, rebuilt."]}],
                        "outside": [N(x) for x in readme_out]},
-            "site": {"sections": [{"opens": site[0], "to": "region", "blocks": [N(x) for x in site]}],
+            "site": {"sections": [{"opens": site[0], "to": "region", "blocks": [N(x) for x in site],
+                                   "next": ["h2", "Use it with Grux AI today"]}],
                      "outside": [N(x) for x in site_out]},
             "scoreboard": {"sections": [{**s, "blocks": [N(x) for x in s["blocks"]]} for s in board],
                            "outside": [N(x) for x in board_out]},

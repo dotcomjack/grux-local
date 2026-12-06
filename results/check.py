@@ -416,7 +416,7 @@ def box_section_raw(raw, label):
 # What names a box tag's build in a block: its quantization (any case: the 9B's recipe says MXFP8 too, so such a block
 # must be allowlisted as well) or "8-bit", however spelled. REFERS is the narrower set, its tag, label or "8-bit", after
 # which a block that opens on a pronoun is read as about it; the 9B's "MXFP8" recipe line is not such a block.
-NAMED = r"(?i:mx[\s_-]?fp[\s_-]?8|\bfp[\s_-]?8\b|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
+NAMED = r"(?i:mx[\s_-]?fp[\s_-]?8|\bfp[\s_-]?8(?!\d)|\bfloat[\s_-]?8(?!\d)|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
 REFERS = r"(?i:\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)|mxfp8"
 PRONOUN = r"(?i:\b(?:it|its|itself|they|them|their)\b)"
 
@@ -501,7 +501,7 @@ def own_counts(v1, tag):
             mine |= {(k, s["of"]) for k in r["passes"]} | {(k, s["hidden_instruction_cases"]) for k in r["hidden_passes"]}
             mine |= {(k, f["of"]) for f in r["families"].values() for k in f["passes"]}
     others = pairs([x for t, x in v1["tags"].items() if t != tag] + v1.get("replaced", []), set())
-    return {(k, of) for k, of in mine - others if of >= 100}   # a set-sized count; 16 of 20 or 45 of 45 is anyone's
+    return {(k, of) for k, of in mine - others if of > 0}
 
 
 def weekly(d):
@@ -514,7 +514,8 @@ def weekly(d):
 def frozen_check(raw, want):
     """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
     section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
-    from its opening to the next heading of level 3 or above (a heading) or to the next bold lead or heading (a lead);
+    from its opening to the next heading of its own rank or higher (a heading) or to the next bold lead or heading
+    (a lead), and the block after it (or after its tail) must be its frozen "next";
     "to": "blocks" reads only as many blocks as are frozen, and each block after them up to the next heading must open
     with its "tail" (the scoreboard's last Grux Local table runs on into notes about stock models, "The same Ollama tag,
     ...", whose numbers move each week, with no heading between). Outside every section, a block that names the
@@ -538,12 +539,19 @@ def frozen_check(raw, want):
             while j < len(blocks) and not ((blocks[j][0][1:].isdigit() and int(blocks[j][0][1:]) <= rank)
                                            if heading else blocks[j][0] != "p"):
                 j += 1
+            after = j
             if sec["to"] == "blocks":   # what follows its frozen blocks, up to the next heading, is the tail
                 tail_end, j = j, min(j, i + len(sec["blocks"]))
                 for k in range(j, tail_end):
                     if not blocks[k][2].startswith(sec["tail"]):
                         problems.append(f"{tag}: after section {sec['opens']!r}, a block that does not open with "
                                         f"{sec['tail']!r}: {blocks[k][2][:160]!r}")
+            if "next" in sec:   # nothing may be added between the section (or its tail) and what follows it today
+                kind, words = sec["next"]
+                nk = blocks[after] if after < len(blocks) else None
+                if nk is None or nk[0] != kind or (nk[1] if kind == "lead" else nk[2]) != words:
+                    problems.append(f"{tag}: after section {sec['opens']!r}, want {kind} {words!r} next, got "
+                                    f"{(nk[0], (nk[2] or '')[:120]) if nk else '(the end)'!r}")
             got, exp = [t for _, _, t in blocks[i:j]], sec["blocks"]
             found += 1
             compared += len(got)
@@ -559,11 +567,13 @@ def frozen_check(raw, want):
         for i, (k, _, t) in enumerate(blocks):
             if i in used:
                 continue
-            for m in re.finditer(r"\b(\d+)(?:\s*/\s*|\s+(?:out\s+)?of\s+(?:(?:the|its|their|Grux(?:\s+AI)?(?:\s+[\d.]+)?'s)\s+)?)"
-                                 r"(\d+)\b", t):
-                if (int(m.group(1)), int(m.group(2))) in own:
-                    problems.append(f"{tag}: {m.group(0)!r}, a count only it has, stands outside its section: "
-                                    f"{t[:160]!r}")
+            for n_, d_ in sorted(own):   # its number, then its size within 40 characters, no sentence end between
+                for mn in re.finditer(rf"(?<![\d.,]){n_}(?![\d]|[.,]\d)", t):
+                    rest = t[mn.end():mn.end() + 40]
+                    md = re.search(rf"(?<![\d.,]){d_}(?![\d]|[.,]\d)", rest)
+                    if md and not re.search(r"[.!?](?:\s|$)", rest[:md.start()]):
+                        problems.append(f"{tag}: {t[mn.start():mn.end() + md.end()]!r}, a count only it has "
+                                        f"({n_} of {d_}), stands outside its section: {t[:160]!r}")
             about = re.search(NAMED, t) or (
                 i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
                 re.search(PRONOUN, first_sentence(blocks[i])))
