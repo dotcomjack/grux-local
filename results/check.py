@@ -47,7 +47,7 @@ which names no Mac, its box_sets hold every pass of it and of the same weights i
 say which box scored which sets) is scoped like any other Mac: each of its box numbers must sit in a table whose
 header names the training box, or have it within SCOPE_WINDOW characters, and count where its label is the nearest
 one before them. Shape allows them only inside its section (the heading or bold lead that opens with its label) or
-under its label; they never make another Mac's number ambiguous. Inside that section another tag's number is counted
+under its label, and inside that section allows nothing else; they never make another Mac's number ambiguous. Inside that section another tag's number is counted
 where a label other than the box tag's is the nearest one before it ("The 4B got 455 ..."), and not where the box
 tag's label is, or none (outside it, a mention of the tag shadows no other tag's number). On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
 scored which sets, each set's paired interval on the side of zero it falls, the gate it fails quoted as written with
@@ -1258,8 +1258,9 @@ def box_headline(tag, d, nv):
         [("headline", f"{d['label']} line: {what}", rx) for what, rx in box_fit(d)] + box_bans(tag, d, nv)
 
 
-def box_allowed(d):
-    """The numbers a box tag's section may say, by shape, and nowhere else (shape reads them only in its context)."""
+def box_allowed(d, nv):
+    """The numbers a box tag's section may say, by shape, and nowhere else (shape reads them only in its context). Inside
+    its section they are the only ones shape allows: with the GB figures box_gb gives, beside it."""
     allowed = {"pairs": set(), "of_tasks": collections.defaultdict(set), "of_hidden": set(), "gb": set(), "s": set()}
     for s in d["box_sets"].values():
         for side in ("grux_local", "nvfp4_same_machine"):
@@ -1279,6 +1280,7 @@ def box_allowed(d):
     mm = d["mac_mini"]["local_turns"]
     allowed["of_tasks"][mm["of"]] |= {mm["4b_same_session"]["pass"], mm["scored"]}
     allowed["gb"] |= {f"{d['pull_bytes'] / 1e9:.2f}", f"{mm['4b_same_session']['peak_runner_footprint_gb']:.1f}"}
+    allowed["gb"] |= set(box_gb(d, nv))
     return allowed
 
 
@@ -1307,7 +1309,7 @@ def expected(v1):
             # t["4b"]: the tag whose weights it carries in nvfp4 (its layers_shared_with_4b), restated beside it
             boxed += box_rows(tag, d, v1["machine"], t["4b"])
             boxed_readme += box_headline(tag, d, t["4b"])
-            allowed["box"][tag] = box_allowed(d)   # read by shape only in this tag's section or under its label
+            allowed["box"][tag] = box_allowed(d, t["4b"])   # read by shape only in its section or under its label
             allowed["gb"].add(f"{d['loaded_gb']:.2f}")   # its fresh load is the Mac mini's, like every other tag's
             continue
         if "v1_4b_same_machine" in d:   # a tag measured on its own Mac (its machine is checked in baselines)
@@ -1423,16 +1425,20 @@ def expected(v1):
     return rows, headline, allowed, of, big["grux_local"]["hidden_instruction_cases"]
 
 
-def shape(text, allowed, of, hc, ctx=lambda i: set()):
+def shape(text, allowed, of, hc, ctx=lambda i, section_only=False: set()):
     """Every number shaped like one of ours must be one of ours. A box tag's numbers (allowed["box"]) pass only where
-    ctx(i) holds that tag; a denominator only a box tag has is read only there."""
+    ctx(i) holds that tag; a denominator only a box tag has is read only there. Inside a box tag's section only that
+    tag's own numbers pass, so another tag's number there fails however it is said ("It got 455 of 464")."""
     bad, n = [], 0
     box = allowed.get("box", {})
 
     def ok(i, kind, v, key=None):
-        if (v in allowed[kind]) if key is None else (v in allowed[kind].get(key, ())):
-            return True
-        return any((v in box[t][kind]) if key is None else (v in box[t][kind].get(key, ())) for t in ctx(i) if t in box)
+        def has(a):
+            return (v in a[kind]) if key is None else (v in a[kind].get(key, ()))
+        inside = [t for t in ctx(i, section_only=True) if t in box]
+        if inside:
+            return any(has(box[t]) for t in inside)
+        return has(allowed) or any(has(box[t]) for t in ctx(i) if t in box)
 
     for m in re.finditer(r"\b(\d+) \((\d+)%\)", text):
         n += 1
