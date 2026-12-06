@@ -60,8 +60,12 @@ class Client:
     def __init__(self):
         self.posts = []
 
+    fail_warm = None   # a model name whose warm call raises (an import that will not serve)
+
     def post(self, path, body, timeout=None):
         self.posts.append((path, body.get("model")))
+        if body.get("model") == Client.fail_warm:
+            raise OSError("HTTP Error 500: model failed to load")
         return {"message": {"content": "hi"}}
 
 
@@ -103,15 +107,25 @@ class FakeBox:
     def ollama(self):
         return self.client
 
+    is_gone = False
+
     def gone(self):
-        return False
+        return FakeBox.is_gone
 
 
-scored_calls = []
+scored_calls, score_at, score_raises = [], [], {}   # score_raises: model name -> exception to raise
+
+
+def fake_score(client, model, run_dir, parallel, passes=1, sets=None, label=None):
+    score_at.append((model, len(FakeBox.instances[-1].cmds)))   # where in the box's commands it ran
+    if model in score_raises:
+        raise score_raises[model]
+    scored_calls.append((model, list(sets)))
+
+
 t.TrainBox = FakeBox
 t.train = lambda box, a, run_dir: True
-t.score_model = lambda client, model, run_dir, parallel, passes=1, sets=None, label=None: scored_calls.append(
-    (model, list(sets)))
+t.score_model = fake_score
 t.log = lambda m, run_dir: None
 
 
@@ -127,7 +141,7 @@ def creates(box):
 
 
 with tempfile.TemporaryDirectory() as rd:   # the default: no quants attribute, as an old caller or launcher has
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     st, _ = t.one_box(args(), rd, "grux-qwen35-4b", "base-qwen35-4b")
     box = FakeBox.instances[-1]
     check("default: done", st == "done", st)
@@ -140,7 +154,7 @@ with tempfile.TemporaryDirectory() as rd:   # the default: no quants attribute, 
           os.path.exists(mp) and json.load(open(mp))["layers"][0]["digest"] == "sha256:grux-qwen35-4b", str(os.listdir(rd)))
 
 with tempfile.TemporaryDirectory() as rd:
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "base-qwen35-4b")
     box = FakeBox.instances[-1]
     c = creates(box)
@@ -165,7 +179,7 @@ with tempfile.TemporaryDirectory() as rd:
           str(box.client.posts))
 
 with tempfile.TemporaryDirectory() as rd:   # a type Ollama refuses costs its own scores only
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     FakeBox.fail_on = "--quantize mxfp8"
     st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
     FakeBox.fail_on = None
@@ -178,11 +192,13 @@ with tempfile.TemporaryDirectory() as rd:   # a type Ollama refuses costs its ow
     check("... the refused build is never warmed and has no manifest file",
           "grux-qwen35-4b-mxfp8" not in [m for _, m in box.client.posts]
           and not os.path.exists(os.path.join(rd, "manifest-grux-qwen35-4b-mxfp8.json")), str(box.client.posts))
-    check("... each build is scored before the next is imported",
-          box.cmds.index(c[1]) > box.cmds.index(c[0]) and len(box.client.posts) == 2, str(box.cmds))
+    order = {m: i for m, i in score_at}
+    check("... each build is scored after its own import and before the next import",
+          len(c) == 3 and box.cmds.index(c[0]) < order.get("grux-qwen35-4b", -1) <= box.cmds.index(c[1])
+          and box.cmds.index(c[2]) < order.get("grux-qwen35-4b-bf16", -1), f"{score_at} {box.cmds}")
 
 with tempfile.TemporaryDirectory() as rd:   # --pull brings the first type's model, and not when it was refused
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     pulls = []
     real_pull = t.pull_model
     t.pull_model = lambda box, name, run_dir: pulls.append(name) or "pulled"
@@ -191,14 +207,60 @@ with tempfile.TemporaryDirectory() as rd:   # --pull brings the first type's mod
           pulls == ["grux-qwen35-4b-mxfp8"] and json.load(open(os.path.join(rd, "pull.json")))["model"] == "grux-qwen35-4b-mxfp8",
           str(pulls))
     pulls[:] = []
+    rd2 = tempfile.mkdtemp()
     FakeBox.fail_on = "--quantize mxfp8"
-    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd, "grux-qwen35-4b", "b")
+    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd2, "grux-qwen35-4b", "b")
     FakeBox.fail_on = None
+    pj = os.path.join(rd2, "pull.json")
+    check("... and pulls nothing when that type was refused, saying so in pull.json",
+          pulls == [] and st.startswith("import ") and os.path.exists(pj)
+          and json.load(open(pj)) == {"model": "grux-qwen35-4b-mxfp8", "pull": "skipped: its import failed"},
+          f"{pulls} {st} {open(pj).read() if os.path.exists(pj) else 'no pull.json'}")
+    pulls[:] = []
+    rd3 = tempfile.mkdtemp()
+    Client.fail_warm = "grux-qwen35-4b-mxfp8"
+    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd3, "grux-qwen35-4b", "b")
+    Client.fail_warm = None
+    pj = os.path.join(rd3, "pull.json")
+    check("... and nothing when that type imported but did not serve",
+          pulls == [] and os.path.exists(pj) and json.load(open(pj))["pull"] == "skipped: its scoring failed",
+          f"{pulls} {st} {open(pj).read() if os.path.exists(pj) else 'no pull.json'}")
     t.pull_model = real_pull
-    check("... and pulls nothing when that type was refused", pulls == [] and st.startswith("import "), f"{pulls} {st}")
+
+
+# P2 (review round 2): a build that imports but does not serve, or whose set is damaged, costs its own scores only
+for label, setup, teardown, want in [
+        ("its warm call fails", lambda: setattr(Client, "fail_warm", "grux-qwen35-4b-mxfp8"),
+         lambda: setattr(Client, "fail_warm", None), "scoring grux-qwen35-4b-mxfp8 failed"),
+        ("its set is damaged", lambda: score_raises.update({"grux-qwen35-4b-mxfp8": t.SetDamaged("12 of 12 errored")}),
+         score_raises.clear, "scoring grux-qwen35-4b-mxfp8 failed")]:
+    with tempfile.TemporaryDirectory() as rd:
+        FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
+        setup()
+        st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
+        teardown()
+        check(f"a build that imports but {label}: the run ends not done, naming it", st == want, st)
+        check(f"... and the builds after it are still imported and scored ({label})",
+              scored_calls == [("grux-qwen35-4b", ["local"]), ("grux-qwen35-4b-bf16", ["local"])]
+              and len(creates(FakeBox.instances[-1])) == 3, f"{scored_calls}")
+
+with tempfile.TemporaryDirectory() as rd:   # the box itself going still ends the box, so the next box resumes
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
+    score_raises["grux-qwen35-4b-mxfp8"] = t.BoxGone("Ollama stopped answering")
+    st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
+    score_raises.clear()
+    check("BoxGone mid-build still ends the box (no later import)",
+          st.startswith("failed: BoxGone") and len(creates(FakeBox.instances[-1])) == 2, st)
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
+    FakeBox.is_gone = True
+    Client.fail_warm = "grux-qwen35-4b-mxfp8"
+    st, _ = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
+    FakeBox.is_gone, Client.fail_warm = False, None
+    check("an error on a box that is gone reads as evicted (the next box resumes)",
+          st == "evicted" and len(creates(FakeBox.instances[-1])) == 2, st)
 
 with tempfile.TemporaryDirectory() as rd:   # a manifest that cannot be read does not fail a scored run
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     real_get = FakeBox.get
     FakeBox.get = lambda self, src, dest: (_ for _ in ()).throw(OSError("no such file"))
     st, _ = t.one_box(args(quants=["nvfp4"], set_names=["local"]), rd, "grux-qwen35-4b", "b")
@@ -209,7 +271,7 @@ with tempfile.TemporaryDirectory() as rd:   # a manifest that cannot be read doe
 
 
 with tempfile.TemporaryDirectory() as rd:   # a manifest that is not JSON is not kept, and no .part is left behind
-    FakeBox.instances, scored_calls[:] = [], []
+    FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
     real_get = FakeBox.get
     FakeBox.get = lambda self, src, dest: open(dest, "w").write("<html>not a manifest")
     st, _ = t.one_box(args(quants=["nvfp4"], set_names=["local"]), rd, "grux-qwen35-4b", "b")

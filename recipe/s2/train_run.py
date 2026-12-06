@@ -477,7 +477,7 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
             client = box.ollama()
             every = sets_for(HF_TIER.get(a.model))
             sets = {n: every[n] for n in (getattr(a, "set_names", None) or every)}
-            failed = []   # a type Ollama refuses costs its own scores only: the builds that import are still scored
+            failed, broken = [], []   # refused imports, and builds that imported but did not serve or score whole
             for name, src, q in builds:   # each build imported, then scored, before the next one is imported
                 box.sh(f"printf '{MODELFILE.format(src=src)}' > /workspace/Modelfile.{name}", timeout=60)
                 flag = "" if q == "none" else f" --quantize {q}"
@@ -488,22 +488,32 @@ def one_box(a, run_dir, tag, base_tag, reservation=None):
                     failed.append(name)
                     continue
                 save_manifest(box, name, run_dir)
-                w0 = time.time()
-                client.post("/api/chat", {"model": name, "stream": False, "think": False,
-                                          "messages": [{"role": "user", "content": "hi"}],
-                                          "options": {"num_predict": 4}}, timeout=1800)
-                log(f"{name}: warm in {time.time() - w0:.0f} s (the first {q} call loads it and compiles kernels)",
-                    run_dir)
-                score_model(client, name, run_dir, a.parallel, a.passes, sets=sets)
+                try:   # a build that imports but will not serve costs its own scores only, as a refused import does
+                    w0 = time.time()
+                    client.post("/api/chat", {"model": name, "stream": False, "think": False,
+                                              "messages": [{"role": "user", "content": "hi"}],
+                                              "options": {"num_predict": 4}}, timeout=1800)
+                    log(f"{name}: warm in {time.time() - w0:.0f} s (the first {q} call loads it and compiles kernels)",
+                        run_dir)
+                    score_model(client, name, run_dir, a.parallel, a.passes, sets=sets)
+                except BoxGone:   # the box itself is going: the next box resumes, as before
+                    raise
+                except Exception as e:
+                    if box.gone():
+                        raise
+                    log(f"{name}: scoring stopped, the other builds go on: {type(e).__name__}: {str(e)[:200]}", run_dir)
+                    broken.append(name)
             if a.pull:   # only the trained model: a base pack is the public base, never worth the disk (Pro, 2026-11-17)
                 pull_name = quant_name(tag, quants[0])   # the first --quantize type's, when Ollama imported it
-                pulled = "skipped: its import failed" if pull_name in failed else pull_model(box, pull_name, run_dir)
+                pulled = ("skipped: its import failed" if pull_name in failed else
+                          "skipped: its scoring failed" if pull_name in broken else pull_model(box, pull_name, run_dir))
                 try:   # a record of the pull must never fail a scored run either
                     json.dump({"model": pull_name, "pull": pulled}, open(os.path.join(run_dir, "pull.json"), "w"))
                 except OSError as e:
                     log(f"pull.json not written ({e}); pull: {pulled}", run_dir)
-            if failed:   # not done: the run ends non-zero, naming the first refused import; the other scores stand
-                return f"import {failed[0]} failed", (time.time() - t0) / 3600 * price
+            if failed or broken:   # not done: the run ends non-zero, naming the first; the other builds' scores stand
+                why = f"import {failed[0]} failed" if failed else f"scoring {broken[0]} failed"
+                return why, (time.time() - t0) / 3600 * price
             return "done", (time.time() - t0) / 3600 * price
         except Exception as e:
             why = f"{type(e).__name__}: {str(e)[:300]}"
