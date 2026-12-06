@@ -496,6 +496,8 @@ def fetch_to_host(box, remote, sha, size, a, attempts=2):
     floor = getattr(a, "pull_host_floor", train_run.DISK_FLOOR)
     dest = f"{d.rstrip('/')}/{os.path.basename(remote)}"
     part, q = dest + ".part", shlex.quote
+    if len(sha or "") != 64 or any(c not in "0123456789abcdef" for c in sha):   # "" would equal an unread "" there
+        return f"failed: no sha256 from the box ({sha!r:.20})"
     free, why = host_free(host, d)
     if free is None:
         return "failed: " + why
@@ -685,6 +687,10 @@ def run_tier(box, client, tier, a, facts, host_info, root):
             box.sh(f"ollama rm {model}; rm -rf /workspace/gguf", timeout=600)
             return "stopped"
         log(f"{tier}: GGUF sha256 {want[:12]} is the expected one", tier_dir)
+    early = None
+    if getattr(a, "pull_host", "") and tier in a.pull:   # to the host now, before the hours of scoring: a gated or cut
+        early = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a)   # ssh then still leaves the
+        log(f"{tier}: GGUF {early} (before scoring)", tier_dir)                               # end-of-tier pull to retry
     why = check_import(client, model, facts["modelfile"][tier], quant)
     info, why_not = probe(client, model + ":latest")   # probe matches /api/tags names exactly
     whole, ps = on_gpu_whole(client, model)   # loaded by the probe at 4,096 tokens
@@ -697,7 +703,8 @@ def run_tier(box, client, tier, a, facts, host_info, root):
     stage = evaluate(client, model, tier_dir, mlx_tag, a, tier)
     if stage == "scored" and tier in a.serial_chat:
         serial_chat(client, model, tier_dir)   # a box lost here leaves the tier unfinished: a new box redoes it
-    pulled = (fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a) if stage == "scored"
+    pulled = (early if early and early.startswith("pulled ") else
+              fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a) if stage == "scored"
               else f"not pulled: the tier is {stage}")
     open(os.path.join(tier_dir, f"Modelfile.{model}"), "w").write(
         facts["modelfile"][tier].replace("{gguf}", "./" + os.path.basename(built["gguf"])))

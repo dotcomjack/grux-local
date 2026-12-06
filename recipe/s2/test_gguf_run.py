@@ -718,6 +718,10 @@ HA.pull_host_floor = 0
 box = Box(payload=big, sizes={"stat": "?"})
 r = g.fetch_gguf(box, "4b", here, "/w/gguf-s.gguf", bsha, HA)
 check("an unreadable size on the box is skipped, nothing sent", r == "skipped: size unreadable" and box.gets == [], r)
+box = Box(payload=b"")
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-e.gguf", "", HA)
+check("an empty sha256 from the box is a failure, never a match for an unread one", r.startswith("failed: no sha256")
+      and box.gets == [] and rfiles() == [], f"{r} {rfiles()}")
 NA = argparse.Namespace(pull=["4b"], pull_host="", pull_dir="grux-eval/q4")
 t.DISK_FLOOR = 0
 r = g.fetch_gguf(Box(payload=payload), "4b", here, "/w/g.gguf", sha, NA)
@@ -1083,6 +1087,30 @@ st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile"
 man6 = json.load(open(os.path.join(tr6, "4b", "gguf-manifest.json")))
 check("... and the same bytes go on to be scored, the match on the record", st == "scored"
       and calls == ["import", "evaluate"] and man6.get("gguf_sha256_match") is True, f"{st} {calls} {man6}")
+tr7 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr7, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr7, "4b", "manifest.json"), "w"))
+TP = argparse.Namespace(train_root=tr7, quant={"4b": "Q4_K_M"}, serial_chat=[], pull=["4b"], passes=1, expect_sha={},
+                        pull_host="dcj@dcj-mini", pull_dir="q4")
+order, real_fetch = [], g.fetch_gguf
+answers = ["pulled dcj@dcj-mini:q4/g.gguf"]
+g.fetch_gguf = lambda *x: (order.append("fetch"), answers.pop(0) if answers else "pulled again")[1]
+g.evaluate = lambda *x: (order.append("evaluate"), "scored")[1]
+st = g.run_tier(ConvertFails(), Perfect(), "4b", TP, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+fin = g.status(os.path.join(tr7, "4b"))
+check("with --pull-host the GGUF goes to the host before scoring, once", order == ["fetch", "evaluate"] and st == "scored"
+      and fin.get("gguf_download") == "pulled dcj@dcj-mini:q4/g.gguf", f"{order} {st} {fin}")
+tr8 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr8, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr8, "4b", "manifest.json"), "w"))
+TP.train_root, order[:] = tr8, []
+answers[:] = ["failed: dcj@dcj-mini:q4 not writable or unreadable (rc 255): gated", "pulled dcj@dcj-mini:q4/g.gguf"]
+st = g.run_tier(ConvertFails(), Perfect(), "4b", TP, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+fin = g.status(os.path.join(tr8, "4b"))
+check("... and a failed early pull is tried again once the tier is scored, the status still written last",
+      order == ["fetch", "evaluate", "fetch"] and fin.get("stage") == "scored"
+      and fin.get("gguf_download") == "pulled dcj@dcj-mini:q4/g.gguf", f"{order} {fin}")
+g.fetch_gguf = real_fetch
 g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat = saved_fns
 
 # --------------------------------------------------------------------------- 10. a GPU shortage is waited out
