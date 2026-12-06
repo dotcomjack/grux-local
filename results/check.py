@@ -189,8 +189,9 @@ BOX_SET_SAID = {   # how a surface names each set a box tag carries, and its hid
 
 def box_runs(d):
     """Every pass of both builds on every set a box tag carries (the 4b-mxfp8 since 2026-12-06: three passes each on a
-    training box), as summaries runs_of can scope. Held-out v1 and v2 are said as shares too; the other sets only as
-    counts ("count_only"), so their shares never make another Mac's share ambiguous."""
+    training box), as summaries runs_of can scope. No surface states a box share, so baselines registers none: the
+    box's 98% on held-out v1 would otherwise make every MacBook Pro 98% ambiguous and unchecked. The local turns, S1,
+    held-out v3 and v4 are counted only where the box tag's label is nearest ("count_only")."""
     out = []
     for key, s in d.get("box_sets", {}).items():
         for side in ("grux_local", "nvfp4_same_machine"):
@@ -261,7 +262,7 @@ def baselines(v1):
         for m, r in runs_of(d, top):
             k = seen[machine_name(m)]
             k["n"] |= {r["pass"], r["hidden_instructions_ignored"]}
-            if not r.get("count_only"):
+            if not ("box_sets" in d and m == d["grux_local_machine"]):   # no page says a box share
                 k["pct"].add(pct(r["pass"], r["of"]))
             if "chat_p95_s" in r:   # a box run carries no reply time: an H200's times are not a Mac number
                 k["s"].add(f"{r['chat_p95_s']:.1f}")
@@ -308,7 +309,7 @@ def baselines(v1):
             co = r.get("count_only", False)
             nums += [("count", rf"(?<![\d.,/-])(?<!HTTP ){p}(?![\d/-]|[.,]\d|%)", co or other(mac, "n", p)),
                      ("hidden count", hrx, co or other(mac, "n", h) if kind == "held" else True)]
-            if not r.get("count_only"):
+            if "box_sets" not in d:
                 nums.append(("share", rf"(?<![\d.,/-]){sh}%", other(mac, "pct", sh)))
             if kind in ("all", "held") and "chat_p95_s" in r:
                 x = f"{r['chat_p95_s']:.1f}"
@@ -920,6 +921,17 @@ def box_worse(d):
     return out
 
 
+def box_off_said(d):
+    """A box set scored on another box's import than the published one is not shown to be on the published bytes, and a
+    surface says so in these words. Built for the one shape v1.json holds (the local turns on the first box, the other
+    sets on the second, whose import is published); any other shape matches nothing until its wording is written."""
+    off = [k for k, s in d["box_sets"].items() if s["box"] != d["published_import_box"]]
+    if off == ["local_turns"] and d["published_import_box"] == 2:
+        return (r"\bThe local turns ran on the first box, whose 8-bit import was not kept, so they are not shown to be on "
+                r"the published bytes\b")
+    return r"(?!)" if off else r""
+
+
 def box_rows(tag, d, top):
     """The card's and the site's section for a tag scored on a training box rather than a Mac (the 4b-mxfp8 of
     2026-12-06, the 4b's weights in 8-bit): its tag row, every set and pass beside the nvfp4 build of the same weights in
@@ -941,7 +953,9 @@ def box_rows(tag, d, top):
          rf"\bpublished beside the other tags on (?:{long_date(d['published'])}|"
          rf"{int(d['published'][8:])} {long_date(d['published']).split()[0]} {d['published'][:4]})\b"),
         ("box", f"{L}: the gate, quoted", re.escape(g["said"])),
-        ("box", f"{L}: the same-weights gate, quoted", re.escape(g["nvfp4_same_machine_said"])),
+        ("box", f"{L}: the same-weights gate, quoted",
+         rf"\bnvfp4 build of the same weights on the same box it reads {re.escape(g['nvfp4_same_machine_said'])}"),
+        ("box", f"{L}: a set not on the published bytes", box_off_said(d)),
         ("box", f"{L}: the held-out v3 bar",
          rf"\bheld-out v3 bar, {g['held_out_v3_mean_pct']:.1f}% against {g['held_out_v3_bar_pct']:.1f}%"),
         ("box", f"{L}: vision not tested", r"\bvision was not tested on this build\b"
@@ -1006,6 +1020,7 @@ def box_headline(tag, d):
             ("headline", f"{d['label']} line: more than 16 GB",
              r"\bneeds more than 16 GB of memory\b[^.]{0,80}?\b16 GB Macs keep (?:gruxai\.com/grux/grux-local)?:4b\b"),
             ("headline", f"{d['label']} line: the gate", re.escape(g["said"])),
+            ("headline", f"{d['label']} line: a set not on the published bytes", box_off_said(d)),
             ("headline", f"{d['label']} line: vision", r"\bvision was not tested on this build\b")] + box_bans(tag, d)
 
 

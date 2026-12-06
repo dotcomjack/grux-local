@@ -2037,6 +2037,7 @@
     "thinking"
    ],
    "vision": "not tested on this build",
+   "published_import_box": 2,
    "grux_local_machine": "training box, NVIDIA H200, 141 GB",
    "grux_local_runtime": "Ollama 0.40.8, MLX runner on Linux, one request at a time, thinking off as Grux sends it, three passes",
    "scored_as": "grux-qwen35-4b-mxfp8 on the box, three passes per set: the local turns on the first box's import, the other five sets on the second box's, manifest sha256:686ae5d3b403e191d15db90037c9e7fb0e3b79115d0a1a5c5dee6bd551540ab0, the published manifest less its appended license layer (the same config and every other layer, asserted). The second box's manifest file was written at 20:43:39 ET on 2026-12-05, when that box imported it; the first box's mxfp8 manifest was not kept",

@@ -801,7 +801,7 @@ MX_SETS = [
 ]
 # The 8-bit 4B's peak runner footprint on the Mac mini before its run stopped. No file holds it: the run's guard
 # recorded none (abort.json peak_runner_footprint_gb null, no runner pid), and the number was read by hand with
-# `footprint -p` during the run (handoff 2026-11-10-grux-autopilot, 2026-12-06 2:05 AM). Typed here, with that source.
+# `footprint -p` during the run and written down then. Typed here, with that source.
 MX_MAC_PEAK_GB = 15
 
 
@@ -826,15 +826,17 @@ def mxfp8_4b(d, v1):
         return f"4b/eval-grux-qwen35-4b{b}-{s}{['', '-pass2', '-pass3'][n]}.jsonl"
 
     # Which box ran which pass, from the run log: each pass line belongs to the box last brought up before it.
-    boxes, ran = [], {}
+    boxes, ran, imported = [], {}, []
     for line in open(path("4b/run.log")):
         m = re.search(r"train box up: .*'nvidia_smi': '([^']+)'", line)
         if m:
             boxes.append(m.group(1))
+        if re.search(r"import grux-qwen35-4b-mxfp8 \(mxfp8\): exit 0", line):
+            imported.append(len(boxes))   # each import rewrites the run's one mxfp8 manifest file: the last one stays
         m = re.search(r"(grux-qwen35-4b(?:-mxfp8)?) (\w+) pass (\d): (\d+)/(\d+) pass", line)
         if m:
             ran[(m.group(1), m.group(2), int(m.group(3)))] = (len(boxes), int(m.group(4)), int(m.group(5)))
-    assert boxes == ["NVIDIA H200, 143771 MiB"] * 2, boxes
+    assert boxes == ["NVIDIA H200, 143771 MiB"] * 2 and imported == [1, 2], (boxes, imported)
 
     def summary_of(rel):   # pass and family counts, no time: an H200's reply times are not a Mac number
         rows = load(path(rel))
@@ -935,6 +937,9 @@ def mxfp8_4b(d, v1):
             "layers_shared_with_4b": len(digests(mp) & digests(four)),
             "capabilities": show["capabilities"],
             "vision": "not tested on this build",
+            # The box whose 8-bit import is the published one (the last import; its manifest file is the one kept). A
+            # set scored on another box is not shown to be on the published bytes.
+            "published_import_box": imported[-1],
             "grux_local_machine": BOX,
             "grux_local_runtime": BOX_RUNTIME,
             "scored_as": f"grux-qwen35-4b-mxfp8 on the box, three passes per set: the local turns on the first box's "
