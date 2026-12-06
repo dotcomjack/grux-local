@@ -279,6 +279,17 @@ with tempfile.TemporaryDirectory() as rd:   # a manifest that is not JSON is not
     check("a manifest that does not parse is not kept, and leaves no .part",
           st == "done" and not any(f.startswith("manifest-") for f in os.listdir(rd)), f"{st} {os.listdir(rd)}")
 
+    for exc in (KeyboardInterrupt(), SystemExit(143)):   # Ctrl-C and lease.install's SIGTERM stop the run, never a build
+        FakeBox.instances, scored_calls[:], score_at[:] = [], [], []
+        score_raises["grux-qwen35-4b-mxfp8"] = exc
+        try:
+            st = t.one_box(args(quants=["nvfp4", "mxfp8", "none"], set_names=["local"]), rd, "grux-qwen35-4b", "b")[0]
+        except BaseException as e:
+            st = "raised " + type(e).__name__
+        score_raises.clear()
+        check(f"{type(exc).__name__} mid-build passes through (no later import)",
+              st == "raised " + type(exc).__name__ and len(creates(FakeBox.instances[-1])) == 2, st)
+
 
 # main refuses a bad --quantize or --sets before writing a manifest or reaching the meter
 def main_rc(*extra):
