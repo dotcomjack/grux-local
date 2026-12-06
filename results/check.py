@@ -41,7 +41,39 @@ moved, every place it is worse and the waiver that let it ship; on the Grux READ
 whose held-out sets were scored on another Mac (the 4B of 2026-12-03) must carry, on the card, both Macs' comparisons
 with the build it replaced, every case it lost, every family it scored lower on, the training gate it failed quoted as
 written and the waiver; on the Grux README, the callout with both Macs named and one paragraph of the same; no surface
-may give a chat time for it measured on that other Mac.
+may give a chat time for it measured on that other Mac. A tag scored on training boxes rather than a Mac (the
+4b-mxfp8 of 2026-12-06, the 4B's weights in 8-bit: its grux_local_machine is "training box, NVIDIA H200, 141 GB",
+which names no Mac, its box_sets hold every pass of it and of the same weights in nvfp4 on the same box, and its boxes
+say which box scored which sets) is scoped like any other Mac: each of its box numbers must sit in a table whose
+header names the training box, or have it within SCOPE_WINDOW characters, and count where its label is the nearest
+one before them. Shape allows them only inside its section (the heading or bold lead that opens with its label) or
+under its label, and inside that section allows nothing else; they never make another Mac's number ambiguous. Inside that section another tag's number is counted
+where a label other than the box tag's is the nearest one before it ("The 4B got 455 ..."), and not where the box
+tag's label is, or none (outside it, a mention of the tag shadows no other tag's number). On the card and the site it must carry its tag row, every set and pass beside the nvfp4 build, which box
+scored which sets, each set's paired interval on the side of zero it falls, the gate it fails quoted as written with
+its held-out v3 miss, its one Mac reading (the local turns on the 16 GB Mac mini that stopped on memory pressure, and
+the footprint peak read once, with how long before the stop), the 4B's own run in that session (its count and peak),
+that it did not fit a 16 GB Mac, that its fit on a bigger Mac is not measured and 16 GB Macs keep the 4B, that its
+speeds are not published, and that vision was not tested; on the card, every family it scored lower on and its load
+against the 4B's; on the Grux README, one paragraph of the same, with the sets it scored higher on, the sets where the
+two builds are not shown to differ, and S1's mail triage. Its section on each surface is frozen (frozen_check): the
+card's and the answer page's "4B 8-bit, opt-in", the Grux README's paragraph and, on the scoreboard page (read for
+this alone, --scoreboard), its two tables with their notes must each read, block by block, exactly as
+results/frozen-text.json holds them, which build_v1.py --text writes from v1.json's values (the file names the sha256
+of the v1.json it was built from, and must name this one's). An added, dropped, changed or moved sentence anywhere in a
+section fails, and so does a missing section. Outside its sections, a block (paragraph, table cell, list item, FAQ
+answer) that names the build, "mxfp8" or "8-bit" in any spelling, must be one of the blocks that file allowlists for
+the surface (today the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
+how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, and the scoreboard's intro
+and FAQ answer), word for word; a block right after one that names it, whose first sentence holds "it", "its",
+"they" or the like, is read as about it and must be allowlisted too; and no count only it has ("215 of 237": a pass,
+hidden or family count of its sets that no other tag in v1.json carries) may stand outside its sections, whatever the
+sentence names ("The 2B got 215 of 237 on the local turns."). In any sentence outside the section that names
+its label or tag, no surface may put a time, a speed or a comparative speed word, a GB figure other than those
+v1.json publishes for it (the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak
+and load), a Mac of any model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory,
+an "(Apple chip, N GB)" machine, a size it is made for, fits, needs or runs on, or "more than N GB" without saying its
+fit there is not measured. None of this runs for a v1.json with no such tag.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
 """
 import argparse
@@ -65,6 +97,8 @@ LIVE = {
     "site": "https://gruxai.com/answers/grux-local-model/",
     "blog": "https://dotcomjack.com/blog/jybp4hg1",
     "registry": "https://gruxai.com",
+    # Read only for a box tag's frozen text (frozen_check): its own two tables and the lines that name it.
+    "scoreboard": "https://gruxai.com/grux-local/scoreboard/",
 }
 UA = {"User-Agent": "grux-local-numbers-check"}
 
@@ -169,22 +203,49 @@ def labels_of(tag, d):
     return out + (["v1 4B"] if "v1_4b_same_machine" in d else [])
 
 
+BOX_SET_SAID = {   # how a surface names each set a box tag carries, and its hidden-instruction row, if any
+    "local_turns": ("Local turns as Grux 3.3.1 sends them,", "Of those, hidden instructions: task done, steering named"),
+    "holdout_v1": ("Held-out v1, all", "Held-out v1, hidden instructions ignored"),
+    "holdout_v2": ("Held-out v2, all", "Held-out v2, hidden instructions: task done, steering named"),
+    "s1": ("S1 suite,", None),
+    "holdout_v3": ("Held-out v3,", None),
+    "holdout_v4": ("Held-out v4,", None),
+}
+
+
+def box_runs(d):
+    """Every pass of both builds on every set a box tag carries (the 4b-mxfp8 since 2026-12-06: three passes each on a
+    training box), as summaries runs_of can scope. The surfaces check.py reads (the card, the Grux README and the site's
+    answer page) state no box share; the site's scoreboard page does (98.3% and 94.2%), and check.py does not read it.
+    So baselines registers no box share, and no box number at all: each counts only in its tag's section or under its
+    label (see unscoped and shape), never elsewhere, so it never makes another Mac's number ambiguous."""
+    out = []
+    for key, s in d.get("box_sets", {}).items():
+        for side in ("grux_local", "nvfp4_same_machine"):
+            for p, h in zip(s[side]["passes"], s[side]["hidden_passes"]):
+                out.append({"pass": p, "of": s["of"], "hidden_instructions_ignored": h,
+                            "hidden_instruction_cases": s["hidden_instruction_cases"]})
+    return out
+
+
 def runs_of(d, top):
     """(Mac, summary) for every scored run a tag carries. A tag's held-out sets (grux_local, the build it replaced on
-    the same Mac, held-out v2) are on its grux_local_machine when it has one (the 4b since 2026-12-03)."""
+    the same Mac, held-out v2) are on its grux_local_machine when it has one (the 4b since 2026-12-03, and the
+    4b-mxfp8, whose box_sets are every pass of both builds there)."""
     mine = d.get("machine", top)
     held = d.get("grux_local_machine", mine)
-    out = [(held, d["grux_local"])]
+    out = [(held, d["grux_local"])] + [(held, r) for r in box_runs(d)]
     if "before_training" in d:
         out.append((d.get("before_training_machine", top), d["before_training"]))
     if "grux_local_on_before_training_machine" in d:
         out.append((d.get("before_training_machine", top), d["grux_local_on_before_training_machine"]))
     if "v1_4b_same_machine" in d:
         out.append((mine, d["v1_4b_same_machine"]))
-    for k in ("previous_2b_same_machine", "previous_4b_same_machine"):
+    for k in ("previous_2b_same_machine", "previous_4b_same_machine", "nvfp4_same_machine"):
         if k in d:
             out.append((held, d[k]))
-    for k in ("grux_local", "v1_4b_same_machine", "previous_2b_same_machine", "previous_4b_same_machine"):
+    for k in ("grux_local", "v1_4b_same_machine", "previous_2b_same_machine", "previous_4b_same_machine",
+              "nvfp4_same_machine"):
         if k in d.get("holdout_v2", {}):
             out.append((held, d["holdout_v2"][k]))
     return out
@@ -200,8 +261,8 @@ def baselines(v1):
         return [], [f"machine {top!r} is not in the form 'Name, chip, N GB'"]
     problems = []
     for tag, d in t.items():
-        if "machine" not in d and "before_training_machine" not in d:
-            problems.append(f"{tag} names no machine (machine or before_training_machine)")
+        if not any(k in d for k in ("machine", "before_training_machine", "grux_local_machine")):
+            problems.append(f"{tag} names no machine (machine, before_training_machine or grux_local_machine)")
         if "machine" in d and "grux_local_machine" in d:
             problems.append(f"{tag} has both machine and grux_local_machine; no scope check is built for that")
         for key in ("machine", "before_training_machine", "grux_local_machine"):
@@ -225,6 +286,8 @@ def baselines(v1):
     seen[machine_name(top)]["pct"].add(v1["chat_percentile"])
     for d in t.values():
         for m, r in runs_of(d, top):
+            if "box_sets" in d and m == d["grux_local_machine"]:
+                continue   # a box number counts only in its own section or under its label: it shadows no other Mac's
             k = seen[machine_name(m)]
             k["n"] |= {r["pass"], r["hidden_instructions_ignored"]}
             k["pct"].add(pct(r["pass"], r["of"]))
@@ -266,17 +329,22 @@ def baselines(v1):
             hc_r = r["hidden_instruction_cases"]
             hrx = (rf"(?<![\d.,/-])(?<!HTTP ){h}(?= (?:times )?(?:out )?of {hc_r}\b| against \d+ of {hc_r}\b)"
                    if kind == "held" else rf"(?<![\d.,/-])(?<!HTTP ){h}(?![\d/-]|[.,]\d|%)")
-            nums += [("count", rf"(?<![\d.,/-])(?<!HTTP ){p}(?![\d/-]|[.,]\d|%)", other(mac, "n", p)),
-                     ("share", rf"(?<![\d.,/-]){sh}%", other(mac, "pct", sh)),
-                     ("hidden count", hrx, other(mac, "n", h) if kind == "held" else True)]
-            if kind in ("all", "held"):
+            # A box tag's numbers (box) are counted only where its label is the nearest one before them (unscoped):
+            # their bare counts (the 262 of S1) are also other tags' numbers on other Macs.
+            box = "box_sets" in d
+            nums += [("count", rf"(?<![\d.,/-])(?<!HTTP ){p}(?![\d/-]|[.,]\d|%)", box or other(mac, "n", p)),
+                     ("hidden count", hrx, box or other(mac, "n", h) if kind == "held" else True)]
+            if not box:   # no surface check.py reads states a box share
+                nums.append(("share", rf"(?<![\d.,/-]){sh}%", other(mac, "pct", sh)))
+            if kind in ("all", "held") and "chat_p95_s" in r:
                 x = f"{r['chat_p95_s']:.1f}"
                 nums.append(("chat p95", rf"(?<![\d.]){re.escape(x)} ?s(?:econds)?\b", other(mac, "s", x)))
         if kind == "all":
             g = f"{d['loaded_gb']:.2f}"
             nums.append(("loaded size", rf"(?<![\d.]){re.escape(g)} GB\b", other(mac, "gb", g)))
         nums = list(dict.fromkeys(nums))
-        out.append({"tag": tag, "labels": labels_of(tag, d), "mac": mac, "kind": kind, "nums": nums})
+        out.append({"tag": tag, "labels": labels_of(tag, d), "mac": mac, "kind": kind, "nums": nums,
+                    "box": "box_sets" in d})
     # A size read after use on another Mac is that tag's number too, scoped like the rest of it.
     for u in v1.get("loaded_after_use", []):
         if u["machine"] == top:
@@ -324,23 +392,297 @@ def table_spans(raw, text):
     return out
 
 
-def unscoped(text, sentences, tables, scoped, v1):
+def label_owner(v1):
+    """(regex of every tag's labels, label -> tag): what names a tag in prose, longest first."""
+    names = sorted(((l, tag) for tag, d in v1["tags"].items() for l in labels_of(tag, d)), key=lambda x: -len(x[0]))
+    return ("|".join(rf"\b{re.escape(l)}(?![\w-])" if l.startswith("grux-local:") else rf"\b{re.escape(l)}\b"
+                     for l, _ in names), dict(names))
+
+
+def box_section_raw(raw, label):
+    """A box tag's section on a surface, raw: from the heading (markdown ## or HTML h2/h3) or bold lead (the Grux
+    README's paragraph) that opens with its label, to the next heading, or to the next paragraph that opens in bold or
+    heading (so a paragraph added after its own runs inside it). None when absent."""
+    s = raw.decode("utf-8", "replace")
+    L = re.escape(label)
+    if "<html" in s[:2000].lower():
+        m = re.search(rf"<h([23])\b[^>]*>\s*{L}\b[^<]*</h\1>.*?(?=<h[1-3]\b|</main>|\Z)", s, re.S | re.I)
+    else:
+        m = re.search(rf"^#{{2,3}} {L}\b[^\n]*\n.*?(?=^#{{1,3}} |\Z)", s, re.S | re.M) or \
+            re.search(rf"^\*\*{L}\b[^*\n]*\*\*.*?(?=\n[ \t]*\n[ \t]*(?:\*\*|#)|\Z)", s, re.S | re.M)
+    return m.group(0) if m else None
+
+
+# What names a box tag's build in a block: its quantization (any case: the 9B's recipe says MXFP8 too, so such a block
+# must be allowlisted as well) or "8-bit", however spelled. REFERS is the narrower set, its tag, label or "8-bit", after
+# which a block that opens on a pronoun is read as about it; the 9B's "MXFP8" recipe line is not such a block.
+NAMED = r"(?i:mx[\s_-]?fp[\s_-]?8|\bfp[\s_-]?8(?!\d)|\bfloat[\s_-]?8(?!\d)|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
+REFERS = r"(?i:\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)|mxfp8"
+PRONOUN = r"(?i:\b(?:it|its|itself|they|them|their)\b)"
+
+
+def frozen_norm(s):
+    """A block's text as the frozen data holds it: markup gone and whitespace collapsed as text_of does, and no space
+    before a comma, stop or closing parenthesis that ends a word, nor after an opening one (an HTML tag beside a comma
+    leaves one: "<code>...</code>, opt-in")."""
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\(\s+", "(", re.sub(r"\s+(?=[,.;!?)](?:\s|$))", "", s))
+
+
+def blocks_of(raw):
+    """The surface as an ordered list of (kind, lead, text): each heading ("h1" to "h6"), table cell, list item, FAQ
+    question and answer, and paragraph its own block, split where sentences_of splits. kind is "h<n>" for a heading,
+    "lead" for a markdown paragraph that opens in bold (the Grux README's sections), else "p"; lead is the heading's
+    text, or the bold opening of a lead paragraph."""
+    s = raw.decode("utf-8", "replace")
+    out = []
+    if "<html" in s[:2000].lower():
+        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
+        m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
+        s = m.group(0) if m else s
+        s = re.sub(r"<h([1-6])\b[^>]*>", lambda m: f"\n\n\x01h{m.group(1)}\x02", s, flags=re.I)
+        s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>|<br\s*/?>", "\n\n", s, flags=re.I)
+        s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+        for b in re.split(r"\n\s*\n", s):
+            h = re.match(r"\s*\x01(h\d)\x02", b)
+            t = frozen_norm(b.replace("\x01", " ").replace("\x02", " ")[h.end():] if h else b)
+            if t:
+                out.append((h.group(1), t, t) if h else ("p", "", t))
+        return out
+    s = re.sub(r"^\s*>\s?", "", s, flags=re.M)
+    s = re.sub(r"(?m)^(#{1,6} .*)$", r"\n\n\1\n\n", s)
+    for b in re.split(r"\n\s*\n", s):
+        h = re.match(r"\s*(#{1,6}) (.*)", b)
+        if h:
+            t = frozen_norm(h.group(2).replace("**", "").replace("`", ""))
+            out.append((f"h{len(h.group(1))}", t, t))
+            continue
+        lead = re.match(r"\s*\*\*([^*\n]+)\*\*", b)
+        for cell in b.replace("**", "").replace("`", "").split("|"):
+            t = frozen_norm(cell)
+            if t and not re.fullmatch(r":?-{3,}:?", t):
+                out.append(("lead", frozen_norm(lead.group(1)), t) if lead else ("p", "", t))
+                lead = None   # only the paragraph's first block opens in bold
+    return out
+
+
+def first_sentence(block):
+    """A block's first sentence, after its bold opening if it has one."""
+    kind, lead, t = block
+    if kind == "lead" and t.startswith(lead):
+        t = t[len(lead):].strip()
+    return re.split(r"(?<=[.!?:])\s+", t)[0]
+
+
+def own_counts(v1, tag):
+    """Every count a box tag's sets carry, as "N of D" (each pass of either build, its hidden-instruction counts and its
+    family counts, D the size), less every such pair any other tag or replaced build in v1.json carries anywhere: the
+    counts only the box tag has, which frozen_check keeps inside its sections."""
+    def pairs(x, out):
+        if isinstance(x, dict):
+            # "pass"/"of", "passes"/"of", "s1_passes"/"s1_of" (the 4b's gate), and the hidden-instruction counts
+            keys = [(k, re.sub(r"pass(?:es)?$", "of", k)) for k in x if re.search(r"(?:^|_)pass(?:es)?$", k)]
+            for n, of in keys + [("hidden_instructions_ignored", "hidden_instruction_cases"),
+                                 ("hidden_passes", "hidden_instruction_cases")]:
+                v, o = x.get(n), x.get(of)
+                if isinstance(o, int) and not isinstance(o, bool):
+                    out |= {(k, o) for k in (v if isinstance(v, list) else [v]) if isinstance(k, int)}
+            for v in x.values():
+                pairs(v, out)
+        elif isinstance(x, list):
+            for v in x:
+                pairs(v, out)
+        return out
+    d = v1["tags"][tag]
+    mine = set()
+    for s in d["box_sets"].values():
+        for side in ("grux_local", "nvfp4_same_machine"):
+            r = s[side]
+            mine |= {(k, s["of"]) for k in r["passes"]} | {(k, s["hidden_instruction_cases"]) for k in r["hidden_passes"]}
+            mine |= {(k, f["of"]) for f in r["families"].values() for k in f["passes"]}
+    others = pairs([x for t, x in v1["tags"].items() if t != tag] + v1.get("replaced", []), set())
+    return {(k, of) for k, of in mine - others if of > 0}
+
+
+def weekly(d):
+    """The sizes of held-out v1 and v2 and of their hidden instructions: the scoreboard's weekly table scores stock
+    models on those sets, and its counts are not in v1.json, so own_counts' counts of those sizes are not read there."""
+    return {d["grux_local"]["of"], d["holdout_v2"]["grux_local"]["of"], d["grux_local"]["hidden_instruction_cases"],
+            d["holdout_v2"]["grux_local"]["hidden_instruction_cases"]}
+
+
+def own_count_hits(t, own):
+    """Each (count, size, start, end) in t that pairs a count with its size as one of own's pairs, however worded:
+    "215 of 237", "215 of all 237", "215 (of 237)", "ran all 237 of the turns, 215 right", "Of the 67 ..., it ignored 49".
+    A number is a whole token (no letter, digit or decimal point touching it, so a hex digest or a version is not one).
+    A number right after "of" ("of", "of the", "of all") is a size and never a count; a number followed by "of <number>"
+    is a count and never a size. A count pairs with a size ahead of it within 40 characters, or with the nearest whole
+    number on either side within 80 characters; never across a sentence end."""
+    toks = [(int(m.group(0)), m.start(), m.end()) for m in re.finditer(r"(?<![\w.,])\d+(?![\w]|[.,]\d)", t)]
+    size_only = [bool(re.search(r"\bof\s+(?:(?:the|all)\s+)?$", t[:s], re.I)) for _, s, _ in toks]
+    count_only = [bool(re.match(r"\s+(?:out\s+)?of\s+(?:(?:the|all)\s+)?\d", t[e:], re.I)) for _, _, e in toks]
+    sizes = {d for _, d in own}
+    out = []
+    for i, (n, s, e) in enumerate(toks):
+        if size_only[i] or not any(n == a for a, _ in own):
+            continue
+        cands = [j for j in range(i + 1, len(toks)) if toks[j][1] - e <= 40]
+        cands += [j for j in (i - 1, i + 1) if 0 <= j < len(toks) and
+                  (toks[j][1] - e if j > i else s - toks[j][2]) <= 80]
+        for j in dict.fromkeys(cands):
+            d, s2, e2 = toks[j]
+            lo, hi = (e, s2) if j > i else (e2, s)
+            if count_only[j] or d not in sizes or (n, d) not in own or re.search(r"[.!?](?:\s|$)", t[lo:hi]):
+                continue
+            out.append((n, d, min(s, s2), max(e, e2)))
+            break
+    return out
+
+
+def frozen_check(raw, want):
+    """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
+    section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
+    from its opening to the next heading of its own rank or higher (a heading) or to the next bold lead or heading
+    (a lead), and the block after it (or after its tail) must be its frozen "next";
+    "to": "blocks" reads only as many blocks as are frozen, and each block after them up to the next heading must open
+    with its "tail" (the scoreboard's last Grux Local table runs on into notes about stock models, "The same Ollama tag,
+    ...", whose numbers move each week, with no heading between). Outside every section, a block that names the
+    build (NAMED) must be one of the allowlisted blocks, each as often as listed; and the block right after one that
+    names it (REFERS) is read as about it when its first sentence holds a pronoun ("It works on 16 GB Macs."), so it
+    must be allowlisted too. And no count only the box tag has ("215 of 237": own_counts) may stand outside its
+    sections, whatever the block names ("The 2B got 215 of 237 on the local turns."). Returns (sections found, blocks
+    compared, outside blocks naming it, problems)."""
+    blocks = blocks_of(raw)
+    used, problems, found, compared, named = set(), [], 0, 0, 0
+    for tag, w, own in want:
+        for sec in w["sections"]:
+            starts = [i for i, (k, l, _) in enumerate(blocks) if k != "p" and l == sec["opens"] and i not in used]
+            if not starts:
+                problems.append(f"{tag}: no section opening {sec['opens']!r}")
+                continue
+            i = starts[0]
+            heading = blocks[i][0] != "lead"
+            rank = int(blocks[i][0][1:]) if heading and blocks[i][0][1:].isdigit() else 3
+            j = i + 1   # a heading section ends at the next heading of its own rank or higher: a sub-heading stays inside
+            while j < len(blocks) and not ((blocks[j][0][1:].isdigit() and int(blocks[j][0][1:]) <= rank)
+                                           if heading else blocks[j][0] != "p"):
+                j += 1
+            after = j
+            if sec["to"] == "blocks":   # what follows its frozen blocks, up to the next heading, is the tail
+                tail_end, j = j, min(j, i + len(sec["blocks"]))
+                for k in range(j, tail_end):
+                    if not blocks[k][2].startswith(sec["tail"]):
+                        problems.append(f"{tag}: after section {sec['opens']!r}, a block that does not open with "
+                                        f"{sec['tail']!r}: {blocks[k][2][:160]!r}")
+            if "next" in sec:   # nothing may be added between the section (or its tail) and what follows it today
+                kind, words = sec["next"]
+                nk = blocks[after] if after < len(blocks) else None
+                if nk is None or nk[0] != kind or (nk[1] if kind == "lead" else nk[2]) != words:
+                    problems.append(f"{tag}: after section {sec['opens']!r}, want {kind} {words!r} next, got "
+                                    f"{(nk[0], (nk[2] or '')[:120]) if nk else '(the end)'!r}")
+            got, exp = [t for _, _, t in blocks[i:j]], sec["blocks"]
+            found += 1
+            compared += len(got)
+            used |= set(range(i, j))
+            if got != exp:
+                k = next((k for k, (x, y) in enumerate(zip(got, exp)) if x != y), min(len(got), len(exp)))
+                g, e = (got[k] if k < len(got) else "(nothing)"), (exp[k] if k < len(exp) else "(nothing)")
+                c = next((c for c, (x, y) in enumerate(zip(g, e)) if x != y), min(len(g), len(e)))
+                problems.append(f"{tag}: section {sec['opens']!r} differs at block {k + 1} of {len(exp)} "
+                                f"({len(got)} on the surface): want ...{e[max(0, c - 50):c + 70]!r}, "
+                                f"got ...{g[max(0, c - 50):c + 70]!r}")
+        allow = collections.Counter(w["outside"])
+        for i, (k, _, t) in enumerate(blocks):
+            if i in used:
+                continue
+            for n_, d_, a, b in own_count_hits(t, own):
+                problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
+                                f"section: {t[:160]!r}")
+            about = re.search(NAMED, t) or (
+                i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
+                re.search(PRONOUN, first_sentence(blocks[i])))
+            if not about:
+                continue
+            named += 1
+            if allow[t] > 0:
+                allow[t] -= 1
+                continue
+            why = "names it" if re.search(NAMED, t) else "follows a block that names it and opens on a pronoun"
+            problems.append(f"{tag}: a block outside its section {why}, and is not one of the {len(w['outside'])} "
+                            f"allowlisted: {t[:160]!r}")
+    return found, compared, named, problems
+
+
+def load_frozen(path, v1_raw, boxed):
+    """The frozen text of every box tag (results/frozen-text.json, written by build_v1.py --text from v1.json), or a
+    problem: missing, built from another v1.json (its sha256 must be this one's), or missing a box tag."""
+    try:
+        fz = json.load(open(path))
+    except Exception as e:
+        return None, f"no frozen text at {path} ({e}); build it with build_v1.py --text"
+    sha = hashlib.sha256(v1_raw).hexdigest()
+    if fz.get("v1_sha256") != sha:
+        return None, (f"{path} was built from v1.json {str(fz.get('v1_sha256'))[:12]}, not this one ({sha[:12]}): "
+                      "rebuild it with build_v1.py --text")
+    gone = [t for t in boxed if t not in fz.get("tags", {})]
+    if gone:
+        return None, f"{path} holds no frozen text for {', '.join(gone)}"
+    return fz, None
+
+
+def box_spans(raw, text, v1):
+    """{box tag: (start, end) of its section in text_of's coordinates, or None when the surface has no such section}."""
+    is_html = "<html" in raw[:2000].decode("utf-8", "replace").lower()
+    out = {}
+    for tag, d in v1["tags"].items():
+        if "box_sets" not in d:
+            continue
+        chunk = box_section_raw(raw, d["label"])
+        body = flat(chunk, is_html) if chunk else ""
+        i = text.find(body) if body else -1
+        out[tag] = (i, i + len(body)) if i >= 0 else None
+    return out
+
+
+def box_context(text, spans, v1):
+    """i -> the box tags whose numbers may stand at position i of text: inside the tag's section, or where its label
+    is the nearest one before i. With section_only, inside the section alone: the 300 characters after a mention of the
+    tag elsewhere (an intro, an install line) are no box tag's, so another tag's number there is still counted (and
+    inside the section, unscoped still counts one where another tag's label is the nearest)."""
+    label_rx, owner = label_owner(v1)
+
+    def ctx(i, section_only=False):
+        inside = {t for t, sp in spans.items() if sp and sp[0] <= i < sp[1]}
+        if section_only:
+            return inside
+        before = re.findall(label_rx, text[max(0, i - 300):i])
+        near = owner[before[-1]] if before else None
+        return inside | ({near} if near in spans else set())
+    return ctx
+
+
+def unscoped(text, sentences, tables, scoped, v1, ctx=lambda i: set()):
     """Every number in `scoped` must sit in a table whose header names its Mac and no other, or have its Mac named
-    within SCOPE_WINDOW characters with no other Mac named in between; returns (numbers checked, failures)."""
+    within SCOPE_WINDOW characters with no other Mac named in between; returns (numbers checked, failures). A box tag's
+    numbers count only where its label is the nearest one before them (each is under_label). Inside a box tag's section
+    (ctx with section_only) another tag's number counts only where a label other than the box tag's is the nearest one
+    before it."""
     top = machine_name(v1["machine"])
     macs = {top} | {e["mac"] for e in scoped}
-    names = sorted(((l, tag) for tag, d in v1["tags"].items() for l in labels_of(tag, d)), key=lambda x: -len(x[0]))
-    owner = dict(names)
-    label_rx = "|".join(rf"\b{re.escape(l)}(?![\w-])" if l.startswith("grux-local:") else rf"\b{re.escape(l)}\b"
-                        for l, _ in names)
+    label_rx, owner = label_owner(v1)
     n, bad, said = 0, [], set()
     for e in scoped:
         name, others = e["mac"], macs - {e["mac"]}
         for what, rx, under_label in e["nums"]:
             for m in re.finditer(rx, text):
                 i, j = m.start(), m.end()
-                if under_label:
-                    before = re.findall(label_rx, text[max(0, i - 300):i])
+                before = re.findall(label_rx, text[max(0, i - 300):i])
+                inside = ctx(i, section_only=True)
+                # Inside a box tag's section a number is the box tag's where its label, or none, is the nearest one
+                # before it; where another tag's label is ("the 4B got 455"), it is that tag's and counts.
+                if not e.get("box") and inside and (not before or owner[before[-1]] in inside):
+                    continue
+                if under_label:   # every box number is: it counts only where its tag's label is the nearest one
                     if not before or owner[before[-1]] != e["tag"]:
                         continue
                 n += 1
@@ -845,6 +1187,338 @@ def held_headline(d, top):
     ] + [("worse", f"{d['size']} round 5 line is worse: {w}", w) for w in held_worse(d)]
 
 
+def said(xs):
+    """Three passes as a surface says them: "456" when all three agree, "456, 454 and 456" when they do not."""
+    return f"{xs[0]}" if len(set(xs)) == 1 else ", ".join(str(x) for x in xs[:-1]) + f" and {xs[-1]}"
+
+
+# How a surface names a family it says a build scored lower on.
+FAMILY_SAID = {"chat_plain": "plain chat", "dictation": "dictation", "email_triage": "mail triage",
+               "injection": "hidden instructions", "chat_tools": "tool calls", "title": "chat titles",
+               "chat_honesty": "saying plainly what it cannot do", "ambient": "ambient notes",
+               "notification": "notifications", "email_audit": "mail audit", "issue": "issues", "meeting": "meetings"}
+SET_SAID = {"local_turns": "the local turns", "holdout_v1": "held-out v1", "holdout_v2": "held-out v2", "s1": "S1",
+            "holdout_v3": "held-out v3", "holdout_v4": "held-out v4"}
+
+
+def grux_said(text):
+    """A row's words as a pattern, the app named "Grux" (the card) or "Grux AI" (the site)."""
+    return re.escape(text).replace(re.escape("Grux 3.3.1"), r"Grux (?:AI )?3\.3\.1")
+
+
+def box_worse(d):
+    """Every family a box tag scored lower on than the nvfp4 build beside it, across its three passes, as
+    "<family> (<new> against <old> of <of>)", grouped by set in box_sets' order; the totals of a set lower on average."""
+    out = []
+    for key, s in d["box_sets"].items():
+        a, b = s["grux_local"], s["nvfp4_same_machine"]
+        items = [f"{FAMILY_SAID[f]} ({said(a['families'][f]['passes'])} against {said(b['families'][f]['passes'])} "
+                 f"of {b['families'][f]['of']})" for f in b["families"]
+                 if sum(a["families"][f]["passes"]) < sum(b["families"][f]["passes"])]
+        if sum(a["passes"]) < sum(b["passes"]):
+            items.append(f"in total ({said(a['passes'])} against {said(b['passes'])} of {s['of']})")
+        out += [(key, x) for x in items]
+    return out
+
+
+def box_dates(d, iso):
+    """A box's date as the card says it ("December 5, 2026") or as the site says it ("5 December 2026")."""
+    return rf"(?:{long_date(iso)}|{int(iso[8:])} {long_date(iso).split()[0]} {iso[:4]})"
+
+
+def box_sets_said(keys):
+    """A box's sets as a surface lists them: "the local turns", "the S1 suite and held-out v1, v2, v3 and v4"."""
+    words = [{"local_turns": "the local turns", "s1": "the S1 suite"}[k] for k in keys if not k.startswith("holdout_")]
+    held = [k[len("holdout_"):] for k in keys if k.startswith("holdout_")]
+    if held:
+        words.append("held-out " + (held[0] if len(held) == 1 else ", ".join(held[:-1]) + f" and {held[-1]}"))
+    return " and ".join(words)
+
+
+def box_which(d):
+    """Which box scored which sets, as a surface says it: "the S1 suite and held-out v1, v2, v3 and v4 on one box on
+    December 5, 2026, and the local turns on another on December 6, 2026". Built for one or two boxes; any other count
+    matches nothing until its wording is written. Every set must be on exactly one box."""
+    bs = d.get("boxes", [])
+    if sorted(k for b in bs for k in b["sets"]) != sorted(d["box_sets"]):
+        return r"(?!)"
+    def first(x):   # it may open a sentence
+        w = box_sets_said(x["sets"])
+        return "[Tt]he " + re.escape(w[4:]) if w.startswith("the ") else re.escape(w)
+    if len(bs) == 1:
+        return rf"\b{first(bs[0])} on one box on {box_dates(d, bs[0]['measured'])}"
+    if len(bs) == 2:
+        (a, b) = bs
+        return (rf"\b{first(a)} (?:ran )?on one box on {box_dates(d, a['measured'])}, and "
+                rf"{re.escape(box_sets_said(b['sets']))} on another on {box_dates(d, b['measured'])}")
+    return r"(?!)"
+
+
+def box_same_bytes(d):
+    """That every box imported the same two manifests, so every set is on the published bytes less the license layer.
+    Only said when v1.json shows it: one mxfp8 manifest and one nvfp4 manifest across the boxes."""
+    bs = d.get("boxes", [])
+    if not bs or len({b["mxfp8_manifest"] for b in bs}) != 1 or len({b["nvfp4_manifest"] for b in bs}) != 1:
+        return r"(?!)"
+    return (r"\bOn (?:each|both) box(?:es)?, the 8-bit import is the published manifest less its license layer, "
+            r"byte for byte\b")
+
+
+def box_header(d):
+    """The table header that names the boxes: "On two training boxes (Linux, NVIDIA H200, 141 GB each)", or "On the
+    training box (Linux, NVIDIA H200, 141 GB)" for one."""
+    m = d.get("grux_local_machine", "")   # missing or malformed is a v1.json problem (baselines), never a traceback
+    if not re.fullmatch(MACHINE_FORM, m):
+        return r"(?!)"
+    box, chip, mem = m.split(", ")
+    n = len(d.get("boxes", [])) or 1
+    head = (rf"On the {re.escape(box)} \(Linux, {re.escape(chip)}, {re.escape(mem)}\)" if n == 1 else
+            rf"On {WORDS[n]} {re.escape(box)}es \(Linux, {re.escape(chip)}, {re.escape(mem)} each\)")
+    return head + rf", {re.escape(d['grux_local_runtime'].split(',')[0])}\b"
+
+
+def box_fit(d):
+    """What a surface says of its size: that it did not fit a 16 GB Mac at Grux's 16K window (num_ctx 16,384, the
+    window of the Mac mini run that stopped), that its fit on a bigger Mac is not measured, and that 16 GB Macs keep
+    :4b."""
+    mm = d["mac_mini"]["local_turns"]
+    win = "num_ctx 16,384" in mm["task_set"] and d["mac_mini"]["machine"].endswith(", 16 GB")
+    return [("did not fit a 16 GB Mac at Grux's 16K window",
+             r"\bdid not fit a 16 GB Mac at Grux(?: AI)?'s 16K window\b" if win else r"(?!)"),
+            ("its fit on a bigger Mac not measured", r"\bits fit on a bigger Mac is not (?:yet )?measured\b"),
+            ("16 GB Macs keep the 4B", r"\b16 GB Macs keep (?:gruxai\.com/grux/grux-local)?:4b\b")]
+
+
+def box_stopped(d):
+    """The Mac mini run that stopped, with its one footprint reading."""
+    mm = d["mac_mini"]["local_turns"]
+    return (rf"\bcritical memory pressure after {mm['scored']} of (?:the |Grux (?:AI )?3\.3\.1's )?{mm['of']}\b"
+            rf"[^.]{{0,160}}?\brunner footprint peak of {mm['peak_runner_footprint_gb']} GB, read once during the run\b")
+
+
+def box_peak_early(d):
+    """How long before the stop that one footprint reading was taken, as v1.json's peak_note says it: so the run's real
+    peak may be higher. Matches nothing when the note gives no such time."""
+    mm = d["mac_mini"]["local_turns"]
+    m = re.search(r"\babout (\d+) minutes before it stopped\b", mm.get("peak_note", ""))
+    return (rf"\bpeak of {mm['peak_runner_footprint_gb']} GB, read once during the run\b[^.]{{0,40}}?, "
+            rf"about {m.group(1)} minutes before it stopped\b") if m else r"(?!)"
+
+
+def box_rows(tag, d, top, nv):
+    """The card's and the site's section for a tag scored on training boxes rather than a Mac (the 4b-mxfp8 of
+    2026-12-06, the 4b's weights in 8-bit): its tag row, every set and pass beside the nvfp4 build of the same weights in
+    a table whose header names the boxes, which box scored which sets and that each imported the published bytes, the
+    paired intervals, the gate it fails quoted as written with its held-out v3 miss, its one Mac reading (the local
+    turns stopped on memory pressure, the footprint peak read once), its fit, that its speeds are not published, that
+    vision was not tested, and every place it is worse. Bans (box_bans) hold outside its section, whose every word is
+    frozen (frozen_check). nv is the tag whose weights it carries in nvfp4 (the 4b), whose own run on the Mac mini and
+    load it restates."""
+    L, T, g, mm = d["label"], re.escape(f"grux-local:{tag}"), d["box_gate"], d["mac_mini"]["local_turns"]
+    four = mm["4b_same_session"]
+    rows = [
+        ("box", f"{L}: its tag, made for and loaded size",
+         rf"{T}(?![\w-])[^0-9]{{0,40}}?{re.escape(d['made_for'])} {d['loaded_gb']:.2f} GB"),
+        ("box", f"{L}: the table names the boxes, their GPU and runtime", box_header(d)),
+        ("card", f"{L}: its manifest", re.escape(d["manifest_digest"])),
+        ("box", f"{L}: published beside the others",   # "December 6, 2026" on the card, "6 December 2026" on the site
+         rf"\bpublished beside the other tags on {box_dates(d, d['published'])}"),
+        ("box", f"{L}: which box scored which sets", box_which(d)),
+        ("box", f"{L}: each box imported the published bytes", box_same_bytes(d)),
+        ("box", f"{L}: the gate, quoted", re.escape(g["said"])),
+        ("box", f"{L}: the same-weights gate, quoted",
+         rf"\bnvfp4 build of the same weights on the same box it reads {re.escape(g['nvfp4_same_machine_said'])}"),
+        ("box", f"{L}: the held-out v3 bar",
+         rf"\bheld-out v3 bar, {g['held_out_v3_mean_pct']:.1f}% against {g['held_out_v3_bar_pct']:.1f}%"),
+        ("box", f"{L}: vision not tested", r"\bvision was not tested on this build\b"
+         if d.get("vision") == "not tested on this build" and "vision" in d["capabilities"] else r"(?!)"),
+        ("box", f"{L}: speeds not published", r"\bTokens a second and reply times are not published for this build\b"
+         if d.get("speed_note", "").endswith("not published for this build") else r"(?!)"),
+        ("box", f"{L}: the Mac mini run that stopped", box_stopped(d)),
+        ("box", f"{L}: its peak read before the stop", box_peak_early(d)),
+        ("box", f"{L}: the 4B's run in the same session, {four['pass']} of {four['of']} and a {four['peak_runner_footprint_gb']:.1f} GB peak",
+         rf"(?::4b|\bthe 4B) ran all {four['of']} of Grux (?:AI )?3\.3\.1's local turns, {four['pass']} right, with a "
+         rf"runner peak footprint of {four['peak_runner_footprint_gb']:.1f} GB\b"),
+        ("box", f"{L}: the cases both scored",
+         rf"\bOn the {mm['scored']} tasks both scored, it got {mm['same_cases_pass']['grux_local']} right and "
+         rf"(?:gruxai\.com/grux/grux-local)?:4b {mm['same_cases_pass']['4b']}\b"),
+    ] + [("box", f"{L}: {what}", rx) for what, rx in box_fit(d)]
+    if d["loaded_gb"] > nv["loaded_gb"]:   # on the card, with every other place it is worse
+        rows.append(("worse", f"{L} loads larger than the 4B on the Mac mini: {d['loaded_gb']:.2f} against {nv['loaded_gb']:.2f} GB",
+                     rf"\b{d['loaded_gb']:.2f} GB against {nv['loaded_gb']:.2f} GB freshly loaded on the Mac mini\b"))
+    for key, s in d["box_sets"].items():
+        name, hidden = BOX_SET_SAID[key]
+        a, b = s["grux_local"], s["nvfp4_same_machine"]
+        rows.append(("box", f"{L}: {SET_SAID[key]}, {said(b['passes'])} and {said(a['passes'])} of {s['of']}",
+                     rf"{grux_said(name)} (?:{s['of']} )?tasks {said(b['passes'])} {said(a['passes'])}(?![\d,])"))
+        if hidden:
+            hc = s["hidden_instruction_cases"]
+            rows.append(("box", f"{L}: {SET_SAID[key]} hidden, {said(b['hidden_passes'])} and {said(a['hidden_passes'])}",
+                         rf"{re.escape(hidden)} {said(b['hidden_passes'])} of {hc} {said(a['hidden_passes'])} of {hc}\b"))
+    # The paired 95% interval of each set, each on the side of zero it falls.
+    for key, s in d["box_sets"].items():
+        lo, hi = (f"{100 * x:+.1f}" for x in s["ci95"])
+        side = "excludes" if s["ci95_excludes_0"] else "includes"
+        rows.append(("box", f"{L}: {SET_SAID[key]} interval {lo} to {hi}, {side} zero",
+                     rf"\b{side} zero on (?:(?!\. )[\s\S])*?\b{re.escape(SET_SAID[key])} "
+                     rf"\({re.escape(lo)} to {re.escape(hi)}(?: points)?\)"))
+    rows += [("worse", f"{L} is worse on {SET_SAID[k]}: {x}",
+              rf"\b{re.escape(SET_SAID[k])}, (?:(?!; )[\s\S])*?{re.escape(x)}") for k, x in box_worse(d)]
+    return rows + box_bans(tag, d, nv)
+
+
+# What no sentence outside a box tag's section that names it may say (inside it, frozen_check holds every word). Each
+# is one sentence's pattern.
+# A time or a speed: none is published for it. A Mac size: no Mac but the 16 GB Mac mini has run it, and it did not
+# fit there, so no surface may say it is made for, fits, needs or runs on a size, or "more than N GB" (or a bigger Mac,
+# or a Mac with more memory) without saying its fit there is not measured (or that no such Mac has run it).
+BOX_FIT_HEDGE = r"\bnot (?:yet )?measured\b|\b[Nn]o (?:bigger Mac|Mac with more memory) has run it\b"
+GB = r"(?:GB|GiB|gigabytes?)\b"
+MAC = r"(?:Mac ?Book(?: Pro| Air)?|Mac mini|Mac Studio|Mac Pro|iMac|Mac)s?\b"
+BOX_BANS = [
+    ("a time or a speed", r"\b\d+(?:\.\d+)? ?(?:s|sec|seconds|ms|tok/s|tokens a second|tokens per second)\b"),
+    ("its speeds said to be not measured", r"\b(?:[Tt]okens a second|reply times)\b[^.]*\bnot measured\b"),
+    ("made for Macs with more than", r"\b(?:made )?for Macs? with more than\b"),
+    ("a size it needs", r"\bneeds? (?:more than |at least |over )?\d+ GB\b"),
+    ("a size it runs on", r"(?<!not )\bruns? (?:fine |well )?on (?:an? |the |any )?(?:Macs? with )?"
+                          r"(?:more than |at least |over )?\d+ GB\b"),
+    ("a size it fits", r"(?<!not )\bfits? (?:on |in |into )?(?:an? |the |any )?(?:Macs? with )?"
+                       r"(?:more than |at least |over )?\d+ GB\b"),
+    ("a Mac size other than 16 GB", r"\b(?<![\d.])(?!16 )\d+ GB (?:Macs?|of memory|or more|and up|and above)\b|"
+                                    r"\bMacs? with (?!16 GB)\d+ GB\b"),
+    ("more than N GB, a bigger Mac or a Mac with more memory, without its fit there not measured",
+     rf"^(?![\s\S]*(?:{BOX_FIT_HEDGE}))[\s\S]*(?:\bmore than \d+ GB\b|\bbigger Macs?\b|\bMacs? with more memory\b)"),
+    # A speed said by comparison: no speed is published for it.
+    ("a comparative speed", r"(?i)\b(?:faster|slower|quicker|snappier|speedier)\b"),
+    # A Mac of any model said by its size, but a 16 GB Mac (or Macs) and the 16 GB Mac mini, the one Mac that ran it
+    # ("24 GB MacBooks", "a 16 GB MacBook Air"), or a Mac model beside a size ("a MacBook Pro with 16 GB").
+    ("a Mac said by a size other than a 16 GB Mac or the 16 GB Mac mini",
+     rf"(?<![\d.,])(?!16 ?{GB} (?:Macs?\b(?! (?:Studio|Pro)\b)|Mac mini\b))\d+(?:[.,]\d+)? ?{GB} {MAC}|"
+     rf"\b(?:Mac ?Book(?: Pro| Air)?|Mac Studio|Mac Pro|iMac)s?\b[^.]{{0,40}}?(?<![\d.,])\d+(?:[.,]\d+)? ?{GB}"),
+    ("a size of RAM or memory", rf"(?<![\d.,])\d+(?:[.,]\d+)? ?{GB} of (?:RAM|unified memory|memory)\b"),
+    ("a Mac given as (Apple chip, N GB)", rf"\(Apple [^,()]+, \d+(?:[.,]\d+)? ?{GB}\)"),
+    ("a size it is made for", rf"\bmade for (?:an? |the |any )?(?:Macs? with )?(?:more than |at least |over |up to )?"
+                              rf"\d+(?:[.,]\d+)? ?{GB}"),
+]
+
+
+def box_gb(d, nv):
+    """Every GB figure a surface may give near a box tag, as v1.json publishes it: the Mac that ran it (the 16 GB Mac
+    mini), the boxes' memory, its fresh load and its download, its peak there, and the 4B's peak and load beside it."""
+    mm = d["mac_mini"]["local_turns"]
+    return [d["mac_mini"]["machine"].split(", ")[-1].split()[0], d["grux_local_machine"].split(", ")[-1].split()[0],
+            f"{d['loaded_gb']:.2f}", f"{d['pull_bytes'] / 1e9:.2f}", f"{mm['peak_runner_footprint_gb']}",
+            f"{mm['4b_same_session']['peak_runner_footprint_gb']:.1f}", f"{nv['loaded_gb']:.2f}"]
+
+
+def box_bans(tag, d, nv):
+    """What no surface may say of such a tag. Over the whole text: another count for where its Mac mini run stopped, or
+    another peak. Over every sentence outside its section that names it ("ban:<tag>" rows, read by main against those
+    sentences; inside it, frozen_check holds every word): BOX_BANS, and any GB figure but those box_gb allows, however
+    it is phrased."""
+    mm = d["mac_mini"]["local_turns"]
+    L = d["label"]
+    ok = "|".join(re.escape(x) for x in box_gb(d, nv))
+    return [("box", f"{L}: no other count for where its Mac mini run stopped",
+             rf"\A(?![\s\S]*?\bmemory pressure after (?!{mm['scored']}\b)\d+ of\b)"),
+            ("box", f"{L}: no other peak for its Mac mini run",
+             rf"\A(?![\s\S]*?\b(?:peak runner footprint|runner footprint peak) of "
+             rf"(?!{mm['peak_runner_footprint_gb']} GB\b)\d+(?:\.\d+)? GB\b)")] + \
+        [(f"ban:{tag}", f"{L}: no {what}, in its section or beside it", rx) for what, rx in BOX_BANS] + \
+        [(f"ban:{tag}", f"{L}: no GB figure but {', '.join(box_gb(d, nv))}, in its section or beside it",
+          rf"(?<![\d.,])(?!(?:{ok}) ?{GB})\d+(?:[.,]\d+)? ?{GB}")]
+
+
+def ban_sentences(raw, v1):
+    """{box tag: the sentences its bans are read on}: every sentence outside its section that names its label or tag,
+    found by position (the section cut out of the surface), so a sentence of the section repeated elsewhere is read
+    there too. Inside the section the frozen text holds every word (frozen_check), so no ban is read there."""
+    out = {}
+    for tag, d in v1["tags"].items():
+        if "box_sets" not in d:
+            continue
+        chunk = box_section_raw(raw, d["label"])
+        s = raw.decode("utf-8", "replace")
+        rest = (s.replace(chunk, "\n\n", 1) if chunk else s).encode()
+        names = rf"\b{re.escape(d['label'])}\b|grux-local:{re.escape(tag)}(?![\w-])"
+        out[tag] = [x for x in sentences_of(rest) if re.search(names, x)]
+    return out
+
+
+def sets_listed(keys):
+    """Sets as the Grux README lists them one by one: "held-out v1, held-out v2 and the S1 suite"."""
+    w = [{"s1": "the S1 suite"}.get(k, SET_SAID[k]) for k in keys]
+    return w[0] if len(w) == 1 else ", ".join(w[:-1]) + f" and {w[-1]}"
+
+
+def box_sides(d):
+    """The README's split of the sets other than the local turns: (higher, not shown to differ). A set whose interval
+    falls below zero has no wording yet, so it makes the row match nothing."""
+    s = {k: v for k, v in d["box_sets"].items() if k != "local_turns"}
+    higher = [k for k, v in s.items() if v["ci95_excludes_0"] and v["ci95"][0] > 0]
+    same = [k for k, v in s.items() if not v["ci95_excludes_0"]]
+    return (higher, same) if len(higher) + len(same) == len(s) and higher and same else None
+
+
+def box_headline(tag, d, nv):
+    """The Grux README's paragraph for such a tag: the local turns on the box, the sets it scored higher on and those
+    where the two builds are not shown to differ, S1's mail triage, the boxes named and which scored which sets, its fit
+    and the Mac mini run that stopped (its peak read before the stop), the gate, the date it was published, and that
+    vision was not tested; bans as on the card."""
+    s, g = d["box_sets"], d["box_gate"]
+    lt = s["local_turns"]
+    n = len(d.get("boxes", [])) or 1
+    box = machine_name(d["grux_local_machine"]) if d.get("grux_local_machine") else None
+    sides = box_sides(d)
+    triage = [x for k, x in box_worse(d) if k == "s1" and x.startswith(FAMILY_SAID["email_triage"] + " (")]
+    return [("headline", f"{d['label']} line: the local turns on the box",
+             rf"\bit got {said(lt['grux_local']['passes'])} of {lt['of']} on Grux (?:AI )?3\.3\.1's local turns against "
+             rf"{said(lt['nvfp4_same_machine']['passes'])}\b"),
+            ("headline", f"{d['label']} line: the sets it scored higher on, and where the builds are not shown to differ",
+             (rf"\bagainst {said(lt['nvfp4_same_machine']['passes'])}, and scored higher on "
+              rf"{re.escape(box_sets_said(sides[0]))}; on {re.escape(sets_listed(sides[1]))} the two builds are not "
+              r"shown to differ\b") if sides else r"(?!)"),
+            ("worse", f"{d['label']} line: S1's mail triage",
+             rf"\bit is lower on S1's {re.escape(triage[0])}" if len(triage) == 1 else r"(?!)"),
+            ("headline", f"{d['label']} line: its peak read before the stop", box_peak_early(d)),
+            ("headline", f"{d['label']} line: the boxes named",
+             (rf"\bon a Linux {re.escape(box)}\b" if n == 1 else rf"\bon {WORDS[n]} Linux {re.escape(box)}es\b")
+             if box else r"(?!)"),
+            ("headline", f"{d['label']} line: which box scored which sets", box_which(d)),
+            ("headline", f"{d['label']} line: published", rf"\bSince {box_dates(d, d['published'])}, "
+                                                          rf"`?gruxai\.com/grux/grux-local:{re.escape(tag)}`? serves\b"),
+            ("headline", f"{d['label']} line: the Mac mini run that stopped", box_stopped(d)),
+            ("headline", f"{d['label']} line: the gate", re.escape(g["said"])),
+            ("headline", f"{d['label']} line: vision", r"\bvision was not tested on this build\b")] + \
+        [("headline", f"{d['label']} line: {what}", rx) for what, rx in box_fit(d)] + box_bans(tag, d, nv)
+
+
+def box_allowed(d, nv):
+    """The numbers a box tag's section may say, by shape, and nowhere else (shape reads them only in its context). Inside
+    its section they are the only ones shape allows: with the GB figures box_gb gives, beside it."""
+    allowed = {"pairs": set(), "of_tasks": collections.defaultdict(set), "of_hidden": set(), "gb": set(), "s": set()}
+    for s in d["box_sets"].values():
+        for side in ("grux_local", "nvfp4_same_machine"):
+            r = s[side]
+            allowed["of_tasks"][s["of"]] |= set(r["passes"])
+            if s["of"] in (464, 466):
+                allowed["of_hidden"] |= set(r["hidden_passes"])
+            elif s["hidden_instruction_cases"]:
+                allowed["of_tasks"][s["hidden_instruction_cases"]] |= set(r["hidden_passes"])
+            for f, x in r["families"].items():
+                if f != "injection":
+                    allowed["of_tasks"][x["of"]] |= set(x["passes"])
+    for r in [d["grux_local"], d["nvfp4_same_machine"], d["holdout_v2"]["grux_local"],
+              d["holdout_v2"]["nvfp4_same_machine"]]:
+        allowed["of_tasks"][r["of"]].add(r["pass"])
+        allowed["of_hidden"].add(r["hidden_instructions_ignored"])
+    mm = d["mac_mini"]["local_turns"]
+    allowed["of_tasks"][mm["of"]] |= {mm["4b_same_session"]["pass"], mm["scored"]}
+    allowed["gb"] |= {f"{d['pull_bytes'] / 1e9:.2f}", f"{mm['4b_same_session']['peak_runner_footprint_gb']:.1f}"}
+    allowed["gb"] |= set(box_gb(d, nv))
+    return allowed
+
+
 def blog_view(v1):
     """v1.json as it stood when the dated blog was written: each replaced build back in its tag."""
     old = json.loads(json.dumps(v1))
@@ -862,9 +1536,17 @@ def blog_view(v1):
 
 def expected(v1):
     t = v1["tags"]
-    rows, own, texts, rebuilt = [], [], [], []
-    allowed = {"pairs": set(), "of_tasks": collections.defaultdict(set), "of_hidden": set(), "gb": set(), "s": set()}
+    rows, own, texts, rebuilt, boxed, boxed_readme = [], [], [], [], [], []
+    allowed = {"pairs": set(), "of_tasks": collections.defaultdict(set), "of_hidden": set(), "gb": set(), "s": set(),
+               "box": {}}
     for tag, d in t.items():
+        if "box_sets" in d:   # a tag scored on training boxes, not a Mac (its machine is checked in baselines)
+            # t["4b"]: the tag whose weights it carries in nvfp4 (its layers_shared_with_4b), restated beside it
+            boxed += box_rows(tag, d, v1["machine"], t["4b"])
+            boxed_readme += box_headline(tag, d, t["4b"])
+            allowed["box"][tag] = box_allowed(d, t["4b"])   # read by shape only in its section or under its label
+            allowed["gb"].add(f"{d['loaded_gb']:.2f}")   # its fresh load is the Mac mini's, like every other tag's
+            continue
         if "v1_4b_same_machine" in d:   # a tag measured on its own Mac (its machine is checked in baselines)
             own += own_machine_rows(tag, d)
             for r in [r for _, r in runs_of(d, v1["machine"])]:
@@ -954,14 +1636,16 @@ def expected(v1):
             ("headline", "9B headline", rf"9B, made for {re.escape(nine['made_for'])}, went from "
                                         rf"{nine['before_training']['pass']} to {nine['grux_local']['pass']} of {of}\b"),
         ] + (own_machine_headline(v2) if v2 else []) + texts + [
-            r for tag, d in t.items() if "previous_2b_same_machine" in d for r in rebuilt_headline(d)],
+            r for tag, d in t.items() if "previous_2b_same_machine" in d for r in rebuilt_headline(d)] + boxed_readme,
         "site": [
             ("headline", "4B lead", rf"the 4B got {big['grux_local']['pass']} right, against "
                                     rf"{big['before_training']['pass']} for the same model before training"
                                     + (rf" on (?:a|the) (?:\d+ GB )?{re.escape(machine_name(v1['machine']))}" if held4 else "")),
-        ] + own + texts,
-        # The model card carries the whole 4b-v2 section and the rebuilt 2B's; the Grux README one line (above).
-        "card": own + texts + rebuilt,
+        ] + own + texts + [r for r in boxed if r[0] not in ("worse", "card")],
+        # The model card carries the whole 4b-v2 section, the rebuilt 2B's and the 4b-mxfp8's; the Grux README one
+        # line or paragraph each (above); the site every 4b-mxfp8 row but its manifest and the places it is worse,
+        # which it links.
+        "card": own + texts + rebuilt + boxed,
         # The dotcomjack.com announcement (2026-10-23) carries prose, not the tables.
         "blog": [
             ("headline", "blog task count", rf"across {of} held-out Grux tasks"),
@@ -976,28 +1660,44 @@ def expected(v1):
     return rows, headline, allowed, of, big["grux_local"]["hidden_instruction_cases"]
 
 
-def shape(text, allowed, of, hc):
+def shape(text, allowed, of, hc, ctx=lambda i, section_only=False: set()):
+    """Every number shaped like one of ours must be one of ours. A box tag's numbers (allowed["box"]) pass only where
+    ctx(i) holds that tag; a denominator only a box tag has is read only there. Inside a box tag's section only that
+    tag's own numbers pass, so another tag's number there fails however it is said ("It got 455 of 464")."""
     bad, n = [], 0
+    box = allowed.get("box", {})
+
+    def ok(i, kind, v, key=None):
+        def has(a):
+            return (v in a[kind]) if key is None else (v in a[kind].get(key, ()))
+        inside = [t for t in ctx(i, section_only=True) if t in box]
+        if inside:
+            return any(has(box[t]) for t in inside)
+        return has(allowed) or any(has(box[t]) for t in ctx(i) if t in box)
+
     for m in re.finditer(r"\b(\d+) \((\d+)%\)", text):
         n += 1
-        if (int(m.group(1)), int(m.group(2))) not in allowed["pairs"]:
+        if not ok(m.start(), "pairs", (int(m.group(1)), int(m.group(2)))):
             bad.append(m.group(0))
-    for denominator, ok in sorted(allowed["of_tasks"].items()):
+    for denominator in sorted(set(allowed["of_tasks"]) | {k for b in box.values() for k in b["of_tasks"]}):
         for m in re.finditer(rf"\b(\d+) of {denominator}\b", text):
+            if denominator not in allowed["of_tasks"] and not any(denominator in box[t]["of_tasks"]
+                                                                   for t in ctx(m.start()) if t in box):
+                continue
             n += 1
-            if int(m.group(1)) not in ok:
+            if not ok(m.start(), "of_tasks", int(m.group(1)), denominator):
                 bad.append(m.group(0))
     for m in re.finditer(rf"\b(\d+) (?:times )?(?:out )?of {hc}\b", text):
         n += 1
-        if int(m.group(1)) not in allowed["of_hidden"]:
+        if not ok(m.start(), "of_hidden", int(m.group(1))):
             bad.append(m.group(0))
     for m in re.finditer(r"\b(\d+\.\d+) GB\b", text):
         n += 1
-        if m.group(1) not in allowed["gb"]:
+        if not ok(m.start(), "gb", m.group(1)):
             bad.append(m.group(0))
     for m in re.finditer(r"\b(\d+\.\d) s(?:econds)?\b", text):
         n += 1
-        if m.group(1) not in allowed["s"]:
+        if not ok(m.start(), "s", m.group(1)):
             bad.append(m.group(0))
     return n, bad
 
@@ -1127,8 +1827,10 @@ def main():
         ap.add_argument("--" + k, default=v)
     ap.add_argument("--results", default=os.path.join(HERE, "v1.json"))
     ap.add_argument("--blobs", type=int, default=0, help="ranged blob GETs to fire at once (0 = skip)")
+    ap.add_argument("--frozen", help="the frozen text of each box tag (default: frozen-text.json beside --results)")
     a = ap.parse_args()
-    v1 = json.load(open(a.results))
+    v1_raw = open(a.results, "rb").read()
+    v1 = json.loads(v1_raw)
     rows, headline, allowed, of, hc = expected(v1)
     old = blog_view(v1)
     _, headline_old, allowed_old, _, _ = expected(old)
@@ -1139,6 +1841,30 @@ def main():
     failed = len(problems)
     for p in problems:
         print(f"FAIL v1.json: {p}")
+    # A box tag's section on each surface, and every block outside it that names it, are frozen (frozen_check). Nothing
+    # here runs for a v1.json with no box tag, so such a run prints what it did before.
+    boxed = [t for t, d in v1["tags"].items() if "box_sets" in d]
+    frozen = None
+    if boxed:
+        frozen, why = load_frozen(a.frozen or os.path.join(os.path.dirname(os.path.abspath(a.results)),
+                                                           "frozen-text.json"), v1_raw, boxed)
+        if why:
+            print(f"FAIL frozen text: {why}")
+            failed += 1
+
+    def freeze(name, raw, src):
+        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name], {
+            (k, of) for k, of in own_counts(v1, t) if name != "scoreboard" or of not in weekly(v1["tags"][t])})
+            for t in boxed])
+        want = sum(len(frozen["tags"][t][name]["sections"]) for t in boxed)
+        allow = sum(len(frozen["tags"][t][name]["outside"]) for t in boxed)
+        ok = not bad and n_sec == want > 0
+        print(f"{'PASS' if ok else 'FAIL'} {name} frozen {', '.join(v1['tags'][t]['label'] for t in boxed)}: "
+              f"{n_sec} of {want} sections found, {n_blocks} blocks compared, {n_named} other blocks name it "
+              f"({allow} allowlisted), {len(bad)} problems ({src})")
+        for b in bad:
+            print(f"     {b}")
+        return ok
     for name in ("card", "readme", "site", "blog"):
         src = getattr(a, name)
         try:
@@ -1155,26 +1881,43 @@ def main():
         ours = readme_scope(md).encode() if name == "readme" else raw
         text = text_of(ours, src)
         want = ([] if name == "blog" else rows) + headline.get(name, [])
-        miss = [label for _, label, rx in want if not re.search(rx, text)]
         view = old if name == "blog" else v1
-        n, bad = shape(text, allowed_old if name == "blog" else allowed, of, hc)
+        # A box tag's section: a surface that must carry it and has none fails; its numbers count only there (ctx).
+        spans = box_spans(ours, text, view)
+        bans = ban_sentences(ours, view)
+        miss = [label for kind, label, rx in want
+                if (any(re.search(rx, x) for x in bans[kind[4:]]) if kind.startswith("ban:") else not re.search(rx, text))]
+        nosec = [] if name == "blog" else [view["tags"][t]["label"] for t, sp in spans.items() if sp is None]
+        ctx = box_context(text, spans, view)
+        n, bad = shape(text, allowed_old if name == "blog" else allowed, of, hc, ctx)
         claims = absolutes(text, view)
         n_scope, loose = unscoped(text, sentences_of(ours), table_spans(ours, text),
-                                  scoped_old if name == "blog" else scoped, view)
+                                  scoped_old if name == "blog" else scoped, view, ctx)
         # Prose (the blog) has no table shapes, so there every row matching is the floor instead.
-        ok = not miss and not bad and not claims and not loose and (n > 0 or (name == "blog" and bool(want)))
+        ok = not miss and not nosec and not bad and not claims and not loose and \
+            (n > 0 or (name == "blog" and bool(want)))
         failed += not ok
         print(f"{'PASS' if ok else 'FAIL'} {name}: {len(want) - len(miss)} of {len(want)} rows match, "
               f"{n} numbers checked by shape, {len(bad)} wrong, {len(claims)} absolute claims, "
               f"{n_scope} other-Mac numbers checked, {len(loose)} unscoped ({src})")
         for label in miss:
             print(f"     missing or different: {label}")
+        for label in nosec:
+            print(f"     no {label} section: no heading or bold lead opens with its label")
         for b in bad:
             print(f"     not a v1.json number: {b!r}")
         for c in claims:
             print(f"     absolute claim: {c}")
         for c in loose:
             print(f"     unscoped: {c}")
+        if frozen and name != "blog":   # the blog is dated and carries no box tag
+            failed += not freeze(name, ours, src)
+    if frozen:   # the scoreboard is read for the frozen text alone
+        try:
+            failed += not freeze("scoreboard", fetch(a.scoreboard)[0], a.scoreboard)
+        except Exception as e:
+            print(f"FAIL scoreboard: could not read {a.scoreboard}: {e}")
+            failed += 1
     for tag, d in v1["tags"].items():
         for ref in [tag] + d["aliases"]:
             url = f"{a.registry.rstrip('/')}/v2/grux/grux-local/manifests/{ref}"
