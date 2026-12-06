@@ -511,6 +511,34 @@ def weekly(d):
             d["holdout_v2"]["grux_local"]["hidden_instruction_cases"]}
 
 
+def own_count_hits(t, own):
+    """Each (count, size, start, end) in t that pairs a count with its size as one of own's pairs, however worded:
+    "215 of 237", "215 of all 237", "215 (of 237)", "ran all 237 of the turns, 215 right", "Of the 67 ..., it ignored 49".
+    A number is a whole token (no letter, digit or decimal point touching it, so a hex digest or a version is not one).
+    A number right after "of" ("of", "of the", "of all") is a size and never a count; a number followed by "of <number>"
+    is a count and never a size. A count pairs with a size ahead of it within 40 characters, or with the nearest whole
+    number on either side within 80 characters; never across a sentence end."""
+    toks = [(int(m.group(0)), m.start(), m.end()) for m in re.finditer(r"(?<![\w.,])\d+(?![\w]|[.,]\d)", t)]
+    size_only = [bool(re.search(r"\bof\s+(?:(?:the|all)\s+)?$", t[:s], re.I)) for _, s, _ in toks]
+    count_only = [bool(re.match(r"\s+(?:out\s+)?of\s+(?:(?:the|all)\s+)?\d", t[e:], re.I)) for _, _, e in toks]
+    sizes = {d for _, d in own}
+    out = []
+    for i, (n, s, e) in enumerate(toks):
+        if size_only[i] or not any(n == a for a, _ in own):
+            continue
+        cands = [j for j in range(i + 1, len(toks)) if toks[j][1] - e <= 40]
+        cands += [j for j in (i - 1, i + 1) if 0 <= j < len(toks) and
+                  (toks[j][1] - e if j > i else s - toks[j][2]) <= 80]
+        for j in dict.fromkeys(cands):
+            d, s2, e2 = toks[j]
+            lo, hi = (e, s2) if j > i else (e2, s)
+            if count_only[j] or d not in sizes or (n, d) not in own or re.search(r"[.!?](?:\s|$)", t[lo:hi]):
+                continue
+            out.append((n, d, min(s, s2), max(e, e2)))
+            break
+    return out
+
+
 def frozen_check(raw, want):
     """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
     section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
@@ -567,13 +595,9 @@ def frozen_check(raw, want):
         for i, (k, _, t) in enumerate(blocks):
             if i in used:
                 continue
-            for n_, d_ in sorted(own):   # its number, then its size within 40 characters, no sentence end between
-                for mn in re.finditer(rf"(?<![\d.,]){n_}(?![\d]|[.,]\d)", t):
-                    rest = t[mn.end():mn.end() + 40]
-                    md = re.search(rf"(?<![\d.,]){d_}(?![\d]|[.,]\d)", rest)
-                    if md and not re.search(r"[.!?](?:\s|$)", rest[:md.start()]):
-                        problems.append(f"{tag}: {t[mn.start():mn.end() + md.end()]!r}, a count only it has "
-                                        f"({n_} of {d_}), stands outside its section: {t[:160]!r}")
+            for n_, d_, a, b in own_count_hits(t, own):
+                problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
+                                f"section: {t[:160]!r}")
             about = re.search(NAMED, t) or (
                 i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
                 re.search(PRONOUN, first_sentence(blocks[i])))
