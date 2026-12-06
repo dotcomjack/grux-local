@@ -479,8 +479,17 @@ def blocks_of(raw):
     out = []
     if "<html" in s[:2000].lower():
         s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
+        # What a search result or a link preview shows is text of the page too: the <title> and the description and
+        # title metas (name or property: description, og:*, twitter:*) are read as blocks of their own, first.
+        head = [html.unescape(t) for t in re.findall(r"<title\b[^>]*>(.*?)</title>", s, re.S | re.I)]
+        for tag in re.findall(r"<meta\b[^>]*>", s, re.I):
+            key = re.search(r"""\s(?:name|property)\s*=\s*["']?((?:og:|twitter:)?(?:description|title))\b""", tag, re.I)
+            val = re.search(r"""\scontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.I | re.S)
+            if key and val:
+                head.append(html.unescape(val.group(1) if val.group(1) is not None else val.group(2)))
         m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
-        s = m.group(0) if m else s
+        s = m.group(0) if m else re.sub(r"<title\b[^>]*>.*?</title>", " ", s, flags=re.S | re.I)
+        s = "".join(f"<p>{html.escape(t)}</p>" for t in head) + s
         s = re.sub(r"<[A-Za-z][^>]*>", attr_text, s)
         s = re.sub(r"<h([1-6])\b[^>]*>", lambda m: f"\n\n\x01h{m.group(1)}\x02", s, flags=re.I)
         s = re.sub(r"</dd\s*>\s*<dd\b[^>]*>", " ", s, flags=re.I)

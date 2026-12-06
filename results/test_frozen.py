@@ -89,6 +89,15 @@ ok("blocks_of: inline tags join their text; title and alt are read",
 ok("blocks_of: each <tr> is its own row", [(t, r) for _, _, t, r in b if r] == [("a", 1), ("1", 1), ("b", 2), ("2", 2)],
    [(t, r) for _, _, t, r in b if r])
 
+# blocks_of on the page head: the title and the description and title metas are read as blocks (review round 1 of #56, J6)
+head = (b'<html><head><title>Grux Local</title><meta name="description" content="The opt-in 8-bit 4B runs on 24 GB Macs.">'
+        b'<meta property="og:description" content="Shown in a link preview.">'
+        b'<meta name="twitter:title" content="A &amp; B"><meta name="viewport" content="width=device-width">'
+        b'</head><body><main><p>Body.</p></main></body></html>')
+texts = [t for _, _, t, _ in check.blocks_of(head)]
+ok("blocks_of: the title and the description, og and twitter metas are read first, even with a <main>",
+   texts == ["Grux Local", "The opt-in 8-bit 4B runs on 24 GB Macs.", "Shown in a link preview.", "A & B", "Body."], texts)
+
 # NAMED on name_view
 for word in ("8−bit", "8­bit", "8​bit", "8-<b></b>bit", "8 – bit", "MX_FP8", "mx‍fp8", "eight bits"):
     ok(f"NAMED reads {word!r}", re.search(check.NAMED, check.name_view(f"The {word} 4B.")), word)
