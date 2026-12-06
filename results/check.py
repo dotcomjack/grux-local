@@ -416,7 +416,7 @@ def box_section_raw(raw, label):
 # What names a box tag's build in a block: its quantization (any case: the 9B's recipe says MXFP8 too, so such a block
 # must be allowlisted as well) or "8-bit", however spelled. REFERS is the narrower set, its tag, label or "8-bit", after
 # which a block that opens on a pronoun is read as about it; the 9B's "MXFP8" recipe line is not such a block.
-NAMED = r"(?i:mxfp8|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
+NAMED = r"(?i:mx[\s_-]?fp[\s_-]?8|\bfp[\s_-]?8\b|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
 REFERS = r"(?i:\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)|mxfp8"
 PRONOUN = r"(?i:\b(?:it|its|itself|they|them|their)\b)"
 
@@ -501,7 +501,7 @@ def own_counts(v1, tag):
             mine |= {(k, s["of"]) for k in r["passes"]} | {(k, s["hidden_instruction_cases"]) for k in r["hidden_passes"]}
             mine |= {(k, f["of"]) for f in r["families"].values() for k in f["passes"]}
     others = pairs([x for t, x in v1["tags"].items() if t != tag] + v1.get("replaced", []), set())
-    return {(k, of) for k, of in mine - others if of > 0}
+    return {(k, of) for k, of in mine - others if of >= 100}   # a set-sized count; 16 of 20 or 45 of 45 is anyone's
 
 
 def weekly(d):
@@ -533,8 +533,10 @@ def frozen_check(raw, want):
                 continue
             i = starts[0]
             heading = blocks[i][0] != "lead"
-            j = i + 1
-            while j < len(blocks) and not (blocks[j][0][1:] in ("1", "2", "3") if heading else blocks[j][0] != "p"):
+            rank = int(blocks[i][0][1:]) if heading and blocks[i][0][1:].isdigit() else 3
+            j = i + 1   # a heading section ends at the next heading of its own rank or higher: a sub-heading stays inside
+            while j < len(blocks) and not ((blocks[j][0][1:].isdigit() and int(blocks[j][0][1:]) <= rank)
+                                           if heading else blocks[j][0] != "p"):
                 j += 1
             if sec["to"] == "blocks":   # what follows its frozen blocks, up to the next heading, is the tail
                 tail_end, j = j, min(j, i + len(sec["blocks"]))
@@ -557,7 +559,8 @@ def frozen_check(raw, want):
         for i, (k, _, t) in enumerate(blocks):
             if i in used:
                 continue
-            for m in re.finditer(r"\b(\d+) (?:out )?of (\d+)\b", t):
+            for m in re.finditer(r"\b(\d+)(?:\s*/\s*|\s+(?:out\s+)?of\s+(?:(?:the|its|their|Grux(?:\s+AI)?(?:\s+[\d.]+)?'s)\s+)?)"
+                                 r"(\d+)\b", t):
                 if (int(m.group(1)), int(m.group(2))) in own:
                     problems.append(f"{tag}: {m.group(0)!r}, a count only it has, stands outside its section: "
                                     f"{t[:160]!r}")
