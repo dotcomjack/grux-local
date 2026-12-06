@@ -120,6 +120,8 @@ ok("frozen_check: a row copied out of the section is read as one",
 p = card_check("# Elsewhere\n\nNothing.\n", rest="## Install\n\nThe opt-in `gruxai.com/grux/grux-local:4b-mxfp8` runs on "
                "24 GB Macs.\n")
 ok("frozen_check: the rest of a surface is read for names", len(p) == 1 and "names it" in p[0], p)
+p = card_check("# Elsewhere\n\nNothing.\n", rest="## Install\n\nThe 2B got 215 of 237 on the local turns.\n")
+ok("frozen_check: the rest of a surface is read for its own counts", len(p) == 1 and "(215 of 237)" in p[0], p)
 
 # load_frozen: a hand edit of frozen-text.json
 with tempfile.TemporaryDirectory() as d:

@@ -68,10 +68,10 @@ frozen_text allowlists for the surface, word for word, and so must the block rig
 those are the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
 how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, the scoreboard's intro and
 FAQ answer, and grux-site's product page's two lines that name it (--product, read for this alone), each with the
-block after it. The whole Grux README is read for such blocks, not only its Grux Local part. And no count only it
-has ("215 of 237": a pass, hidden or family count of its sets that no other tag in v1.json carries) may stand
-outside its sections, in a block or in a table row read as one, whatever the sentence names ("The 2B got 215 of 237
-on the local turns."). A size, a fit or a speed said of it outside its section therefore needs no ban of its own: the
+block after it. And no count only it has ("215 of 237": a pass, hidden or family count of its sets that no other
+tag in v1.json carries) may stand outside its sections, in a block or in a table row read as one, whatever the
+sentence names ("The 2B got 215 of 237 on the local turns."). The whole Grux README is read for both, not only its
+Grux Local part. A size, a fit or a speed said of it outside its section therefore needs no ban of its own: the
 block that says it names it, or follows one that does, and is not allowlisted. None of this runs for a v1.json with
 no such tag.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
@@ -485,7 +485,7 @@ def blocks_of(raw):
         s = re.sub(r"<h([1-6])\b[^>]*>", lambda m: f"\n\n\x01h{m.group(1)}\x02", s, flags=re.I)
         s = re.sub(r"</dd\s*>\s*<dd\b[^>]*>", " ", s, flags=re.I)
         s = re.sub(r"<tr\b[^>]*>", "\n\n\x03\n\n", s, flags=re.I)
-        s = re.sub(r"</tr\s*>", "\n\n\x04\n\n", s, flags=re.I)
+        s = re.sub(r"</t(?:r|able)\s*>", "\n\n\x04\n\n", s, flags=re.I)   # a row left open ends with its table
         s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>", "\n\n", s, flags=re.I)
         s = re.sub(rf"</?(?:{INLINE})\b[^>]*>", "", s, flags=re.I)
         s = html.unescape(re.sub(r"<[^>]+>", " ", s))
@@ -635,7 +635,7 @@ def frozen_check(raw, want, rest=None):
     right after it, whatever that block says (a heading, a paragraph, a cell, a FAQ question). And no count only the
     box tag has ("215 of 237": own_counts) may stand outside its sections, in a block or in a table row read as one (its
     cells joined), whatever the block names ("The 2B got 215 of 237 on the local turns."). rest is more of the surface
-    (the Grux README outside its callout and Grux Local section), read only for blocks that name the build. Returns
+    (the Grux README outside its callout and Grux Local section), read for both, with no section in it. Returns
     (sections found, blocks compared, outside blocks naming it or right after one, problems)."""
     blocks = blocks_of(raw)
     used, problems, found, compared, named = set(), [], 0, 0, 0
@@ -676,17 +676,17 @@ def frozen_check(raw, want, rest=None):
                 problems.append(f"{tag}: section {sec['opens']!r} differs at block {k + 1} of {len(exp)} "
                                 f"({len(got)} on the surface): want ...{e[max(0, c - 50):c + 70]!r}, "
                                 f"got ...{g[max(0, c - 50):c + 70]!r}")
-        # Its own counts: each block outside its sections, a table cell read with the rest of its row.
-        texts, rows = [], collections.defaultdict(list)
-        for i, (_, _, t, row) in enumerate(blocks):
-            if i not in used:
-                (texts if row is None else rows[row]).append(t)
-        for t in texts + [" | ".join(cells) for cells in rows.values()]:
-            for n_, d_, a, b in own_count_hits(t, own):
-                problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
-                                f"section: {t[:160]!r}")
         allow = collections.Counter(w["outside"])
         for bl, skip in ((blocks, used), (blocks_of(rest) if rest else [], set())):
+            # Its own counts: each block outside its sections, a table cell read with the rest of its row.
+            texts, rows = [], collections.defaultdict(list)
+            for i, (_, _, t, row) in enumerate(bl):
+                if i not in skip:
+                    (texts if row is None else rows[row]).append(t)
+            for t in texts + [" | ".join(cells) for cells in rows.values()]:
+                for n_, d_, a, b in own_count_hits(t, own):
+                    problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
+                                    f"section: {t[:160]!r}")
             after_name = False   # the block before names it, outside every section
             for i, (_, _, t, _) in enumerate(bl):
                 if i in skip:
