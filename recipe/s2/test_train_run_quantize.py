@@ -225,7 +225,17 @@ with tempfile.TemporaryDirectory() as rd:   # --pull brings the first type's mod
     check("... and nothing when that type imported but did not serve",
           pulls == [] and os.path.exists(pj) and json.load(open(pj))["pull"] == "skipped: its scoring failed",
           f"{pulls} {st} {open(pj).read() if os.path.exists(pj) else 'no pull.json'}")
+    pulls[:] = []
+    rd4 = tempfile.mkdtemp()   # a rerun whose first type is refused, after an earlier box already pulled its pack
+    open(os.path.join(rd4, "ollama-grux-qwen35-4b-mxfp8.tar"), "w").close()
     t.pull_model = real_pull
+    FakeBox.fail_on = "--quantize mxfp8"
+    st, _ = t.one_box(args(quants=["mxfp8", "nvfp4"], set_names=["local"], pull=True), rd4, "grux-qwen35-4b", "b")
+    FakeBox.fail_on = None
+    pj = os.path.join(rd4, "pull.json")
+    check("... and a pack an earlier box pulled is still recorded as here, not skipped",
+          os.path.exists(pj) and json.load(open(pj)) == {"model": "grux-qwen35-4b-mxfp8", "pull": "already here"},
+          open(pj).read() if os.path.exists(pj) else "no pull.json")
 
 
 # P2 (review round 2): a build that imports but does not serve, or whose set is damaged, costs its own scores only
