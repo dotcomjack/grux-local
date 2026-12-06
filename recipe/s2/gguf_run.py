@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -289,6 +290,16 @@ def preflight(a, fetch=default_fetch):
         except Exception as e:
             bad.append(f"{tier}: library Modelfile for {lib}: {type(e).__name__}: {str(e)[:160]}")
     bad += [f"sets: {x}" for x in train_run.preflight_sets(GGUF_SETS)]
+    if getattr(a, "pull_host", ""):   # $0 now, before a box: an unreachable host after scoring loses the GGUF with it
+        free, why = host_free(a.pull_host, a.pull_dir)
+        floor = getattr(a, "pull_host_floor", train_run.DISK_FLOOR)
+        if free is None:
+            bad.append(f"--pull-host: {why}")
+        elif free <= floor:   # no GGUF could land there: the box would score it and leave with it
+            bad.append(f"--pull-host: {a.pull_host}:{a.pull_dir} has {free / 1e9:.2f} GB free, under its "
+                       f"{floor / 1e9:g} GB floor")
+        else:
+            facts["pull_host_free_gb"] = round(free / 1e9, 2)
     if not a.meter or not os.path.exists(a.meter):
         bad.append(f"no spend meter CLI at {a.meter!r} (--meter)")
     charter = os.path.expanduser(os.environ.get("GRUX_SWING_CHARTER", ""))
@@ -318,7 +329,9 @@ def preflight(a, fetch=default_fetch):
             bad.append(f"GPU {g}: no listed rate in eval_run.PRICE")
         try:
             from daytona import GpuType
-            GpuType(g)
+            read = GpuType(g).value   # daytona 0.231.1 maps an unknown name to unknown_default_open_api, no ValueError
+            if read != g:
+                bad.append(f"GPU {g}: not a Daytona GpuType (the SDK reads it as {read})")
         except ValueError:
             bad.append(f"GPU {g}: not a Daytona GpuType")
         except Exception:   # no SDK here (a test stub): the values the SDK listed when this was written
@@ -446,11 +459,105 @@ def on_gpu_whole(client, model):
     return ps.get("size_vram", 0) >= ps.get("size", 1), {k: ps.get(k) for k in ("size", "size_vram")}
 
 
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=30",
+       "-o", "ServerAliveCountMax=4"]   # the self-test points this at a local stand-in
+
+
+def host_sh(host, cmd, timeout=600, stdin=None):
+    """(rc, out) of `cmd` run on `host` over ssh. The rc is read from a last line the command prints itself
+    (`rc=N`), not from ssh's own exit status; a reply without that line (refused, gated, cut) is rc 255."""
+    try:
+        p = subprocess.run(SSH + [host, f"{cmd}; echo rc=$?"], stdin=stdin if stdin is not None else subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 255, f"{type(e).__name__}: {str(e)[:160]}"
+    lines = p.stdout.rstrip("\n").splitlines()
+    if lines and lines[-1].startswith("rc=") and lines[-1][3:].isdigit():
+        return int(lines[-1][3:]), "\n".join(lines[:-1])
+    return 255, ((p.stdout or "") + (p.stderr or "")).strip()[-300:] or f"ssh exit {p.returncode}, no reply"
+
+
+def host_free(host, d):
+    """(free bytes or None, why) in `d` on `host`, made first. `d` is relative to the remote home unless absolute."""
+    rc, out = host_sh(host, f"mkdir -p {shlex.quote(d)} && test -w {shlex.quote(d)} && df -Pk {shlex.quote(d)} | tail -1",
+                      timeout=120)
+    f = out.split()
+    if rc != 0 or len(f) < 4 or not f[3].isdigit():
+        return None, f"{host}:{d} not writable or unreadable (rc {rc}): {out[-160:]}"
+    return int(f[3]) * 1024, ""
+
+
+def fetch_to_host(box, remote, sha, size, a, attempts=2):
+    """Stream the GGUF from the box to --pull-host over ssh, check its sha256 there, and only then give it its name.
+    The bytes pass through this machine in a pipe and are never written to its disk (2026-12-06: this MacBook had
+    9 GiB free against its 20 GB floor, and the Mac check runs on the Mini anyway). The host keeps its own floor,
+    --pull-host-floor-gb (default the same 20 GB)."""
+    host, d = a.pull_host, a.pull_dir
+    floor = getattr(a, "pull_host_floor", train_run.DISK_FLOOR)
+    dest = f"{d.rstrip('/')}/{os.path.basename(remote)}"
+    part, q = dest + ".part", shlex.quote
+    free, why = host_free(host, d)
+    if free is None:
+        return "failed: " + why
+    if size + floor > free:
+        return f"skipped: {host} needs {size / 1e9:.2f} GB plus a {floor / 1e9:g} GB floor, {free / 1e9:.2f} GB free"
+    last = ""
+    for k in range(1, attempts + 1):
+        r, w = os.pipe()
+        with tempfile.TemporaryFile() as out:   # never a PIPE: a chatty ssh must not block the stream it serves
+            try:
+                p = subprocess.Popen(SSH + [host, f"cat > {q(part)}; echo rc=$?"], stdin=r, stdout=out, stderr=out)
+            except OSError as e:
+                os.close(r)
+                os.close(w)
+                return f"failed: ssh {type(e).__name__}: {str(e)[:160]}"
+            os.close(r)
+            err = None
+            try:
+                box.get(remote, f"/dev/fd/{w}")
+            except Exception as e:
+                err = f"{type(e).__name__}: {str(e)[:160]}"
+            finally:
+                os.close(w)
+            try:
+                p.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            out.seek(0)
+            said = out.read().decode(errors="replace").strip().splitlines()
+        if err is None:   # the bytes on the host are the only proof: a cut or gated ssh leaves a short or no .part
+            rc, got = host_sh(host, f"(shasum -a 256 {q(part)} 2>/dev/null || sha256sum {q(part)}) | cut -d' ' -f1",
+                              timeout=1800)
+            got = got.strip()
+            if rc == 0 and got == sha:
+                rc, mv = host_sh(host, f"mv -f {q(part)} {q(dest)}", timeout=120)
+                if rc == 0:
+                    return f"pulled {host}:{dest}"
+                err = f"mv on {host}: {mv[-160:]}"
+            else:
+                err = f"sha256 {got[:12] or 'unread'} on {host}, {sha[:12]} on the box"
+        if said[-1:] != ["rc=0"]:   # a cut or gated stream: what ssh said is the reason to read
+            err += f"; ssh said: {(said[-1] if said else 'nothing')[:120]}"
+        host_sh(host, f"rm -f {q(part)}", timeout=120)
+        last = f"failed: {err}" + (f" (attempt {k} of {attempts})" if attempts > 1 else "")
+    return last
+
+
 def fetch_gguf(box, tier, tier_dir, remote, sha, a):
     """Bring the GGUF here only for a tier named in --pull (a Mac's own latency and memory check of a finalist), and
-    only when the disk allows (size plus train_run.DISK_FLOOR). Every score, held-out local included, is the box's."""
+    only when the disk allows (size plus train_run.DISK_FLOOR). With --pull-host it goes to that machine instead
+    and never touches this disk. Every score, held-out local included, is the box's."""
     if tier not in a.pull:
         return f"not pulled: scored on the box; --pull {tier} brings it here for a Mac check"
+    if getattr(a, "pull_host", ""):
+        try:
+            code, size = box.sh(f"stat -c %s {remote}", timeout=60)
+            if code != 0 or not size.strip().isdigit():
+                return "skipped: size unreadable"
+            return fetch_to_host(box, remote, sha, int(size), a)
+        except Exception as e:
+            return f"failed: {type(e).__name__}: {str(e)[:160]}"
     dest = os.path.join(tier_dir, os.path.basename(remote))
     try:
         code, size = box.sh(f"stat -c %s {remote}", timeout=60)
@@ -568,6 +675,16 @@ def run_tier(box, client, tier, a, facts, host_info, root):
         box.sh(f"ollama rm {model}; rm -rf /workspace/base /workspace/out /workspace/gguf", timeout=600)
         return "stopped"
     update_manifest(tier_dir, **built)
+    want = getattr(a, "expect_sha", {}).get(tier)
+    if want:   # a rebuild meant to reproduce known bytes stops before its first scored case when it does not
+        update_manifest(tier_dir, gguf_sha256_expected=want, gguf_sha256_match=built["gguf_sha256"] == want)
+        if built["gguf_sha256"] != want:
+            log(f"{tier}: STOPPED before scoring: GGUF sha256 {built['gguf_sha256'][:12] or 'unread'} is not the "
+                f"expected {want[:12]}", root)
+            set_status(tier_dir, "stopped", f"gguf sha256 {built['gguf_sha256'] or 'unread'} is not the expected {want}")
+            box.sh(f"ollama rm {model}; rm -rf /workspace/gguf", timeout=600)
+            return "stopped"
+        log(f"{tier}: GGUF sha256 {want[:12]} is the expected one", tier_dir)
     why = check_import(client, model, facts["modelfile"][tier], quant)
     info, why_not = probe(client, model + ":latest")   # probe matches /api/tags names exactly
     whole, ps = on_gpu_whole(client, model)   # loaded by the probe at 4,096 tokens
@@ -945,6 +1062,14 @@ def parse_args(argv=None):
     ap.add_argument("--pull", default="", help="tiers whose GGUF comes here for a Mac check, e.g. 9b (default none: "
                     "every score, held-out local included, is the box's)")
     ap.add_argument("--pull-pro", action="store_true", help="same as adding pro to --pull (about 21 GB)")
+    ap.add_argument("--pull-host", default="", help="send the --pull GGUFs to this ssh host (e.g. dcj@dcj-mini) "
+                    "instead of here: streamed, sha256 checked there, never written to this disk")
+    ap.add_argument("--pull-host-floor-gb", type=float, default=train_run.DISK_FLOOR / 1e9,
+                    help="free disk a pull leaves on --pull-host (default the same floor as here)")
+    ap.add_argument("--pull-dir", default="grux-eval/gguf", help="directory on --pull-host, relative to its home "
+                    "unless absolute")
+    ap.add_argument("--expect-sha", default="", help="tier=sha256 pairs, e.g. 4b=f44d...: a tier whose rebuilt GGUF "
+                    "differs stops before its first scored case")
     ap.add_argument("--shipped-sets", default=",".join(SHIPPED_SETS), help="sets the shipped tags are scored on")
     ap.add_argument("--cap", type=float, default=30.0, help="dollars for the --gpu box group (plan: about $28)")
     ap.add_argument("--pro-cap", type=float, default=15.0, help="dollars for the --pro-gpu box group (plan: about $14)")
@@ -976,6 +1101,23 @@ def parse_args(argv=None):
     unknown = [t for t in a.pull if t not in TIERS] + [s for s in a.shipped_sets if s not in SHIPPED_SETS]
     if unknown:
         ap.error(f"unknown --pull tiers or --shipped-sets {unknown}; tiers {list(TIERS)}, sets {list(SHIPPED_SETS)}")
+    if a.pull_host and not a.pull:
+        ap.error("--pull-host needs --pull <tiers>: it says where a pulled GGUF goes, not which")
+    if a.pull_dir.startswith("~/"):   # quoted on the host, so ~ would not expand: the home is where a relative path starts
+        a.pull_dir = a.pull_dir[2:]
+    if not a.pull_dir.strip("/~ ") or "\n" in a.pull_dir:
+        ap.error(f"--pull-dir {a.pull_dir!r} is not a directory to write into")
+    sha_of = {}
+    for part in [x for x in a.expect_sha.split(",") if x.strip()]:
+        k, _, v = part.strip().partition("=")
+        v = v.strip().lower()
+        if k not in TIERS or len(v) != 64 or any(c not in "0123456789abcdef" for c in v):
+            ap.error(f"--expect-sha {part!r}: want tier=<64 hex>, tiers {list(TIERS)}")
+        sha_of[k] = v
+    a.expect_sha = sha_of
+    if a.pull_host_floor_gb < 0:
+        ap.error("--pull-host-floor-gb is free disk to keep, not negative")
+    a.pull_host_floor = a.pull_host_floor_gb * 1e9
     a.gpu_of = {t: (a.pro_gpu if t == "pro" else a.gpu) for t in a.tiers}
     if a.shipped:
         a.gpu_of.setdefault("shipped", a.gpu)

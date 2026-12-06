@@ -15,7 +15,10 @@ every answer here is scripted.
   8. run_group settles every reservation on every way out (done, a failed step, a SystemExit, Ctrl-C, the cap),
      buys no new box after a stop, the cap, a refusal or two evictions that wrote nothing, and a timer closes the box
      at the cap; the run exits non-zero when a group or a tier did not finish;
-  9. the merge refuses an adapter that did not load whole; preflight refuses MLX rows that cannot be compared.
+  9. the merge refuses an adapter that did not load whole; preflight refuses MLX rows that cannot be compared;
+ 11. --pull-host streams a pulled GGUF to that machine over ssh and names it there only after its sha256 matches,
+     writing nothing here; a gated, cut or short-of-disk host fails or skips without a hang, and preflight refuses an
+     unreachable one before any box; --expect-sha stops a tier whose rebuilt bytes differ before anything is scored.
 Prints PASS or FAIL per check; exit 1 on any FAIL.
 
   GRUX_SRC=<Grux v3.1.0 Sources/Grux> GRUX_SRC_V3=<Grux v3.3.1 Sources/Grux> python3 recipe/s2/test_gguf_run.py
@@ -612,6 +615,156 @@ t.DISK_FLOOR = _floor
 check("a GGUF whose sha256 differs is not kept", r.startswith("failed: sha256") and not os.path.exists(os.path.join(td, "h.gguf")), r)
 
 
+# --------------------------------------------------------------------------- 11. --pull-host: the GGUF goes to the Mini
+# A local stand-in for ssh: `fake_ssh.py <host> <command>` runs the command with sh in a scratch "remote home" and,
+# like Tailscale ssh to the Mini, always exits 0 (the command's own rc line is the only truth). FAKE_SSH_GATE makes it
+# answer with a sign-in URL and run nothing; FAKE_SSH_CUT=N makes a `cat >` read N bytes and hang up.
+FAKE_SSH = os.path.join(tempfile.mkdtemp(), "fake_ssh.py")
+open(FAKE_SSH, "w").write("""import os, subprocess, sys
+host, cmd = sys.argv[1], sys.argv[2]
+open(os.environ["FAKE_SSH_LOG"], "a").write(host + "\\t" + cmd + "\\n")
+if os.environ.get("FAKE_SSH_GATE"):
+    print("Tailscale SSH requires an additional check. To authenticate, visit: https://login.tailscale.com/a/x")
+    sys.exit(0)
+cut = int(os.environ.get("FAKE_SSH_CUT") or 0)
+if cut and cmd.startswith("cat > "):
+    sys.stdin.buffer.read(cut)
+    sys.stderr.write("Connection to dcj-mini closed by remote host.\\n")
+    sys.exit(0)
+subprocess.run(["sh", "-c", cmd], cwd=os.environ["FAKE_SSH_HOME"], stdin=sys.stdin)
+sys.exit(0)
+""")
+saved_ssh = g.SSH
+g.SSH = [sys.executable, "-I", FAKE_SSH]
+rhome = tempfile.mkdtemp()
+os.environ.update(FAKE_SSH_HOME=rhome, FAKE_SSH_LOG=os.path.join(tempfile.mkdtemp(), "ssh.log"))
+
+
+def ssh_log():
+    return [l.split("\t", 1) for l in open(os.environ["FAKE_SSH_LOG"]).read().splitlines()] if os.path.exists(
+        os.environ["FAKE_SSH_LOG"]) else []
+
+
+def rfiles():
+    return sorted(os.path.relpath(os.path.join(d, n), rhome) for d, _, ns in os.walk(rhome) for n in ns)
+
+
+big = os.urandom(5 << 20)   # 5 MiB: far over a pipe's 64 KiB, so the stream must flow while ssh reads it
+bsha = hashlib.sha256(big).hexdigest()
+HA = g.parse_args(["--run", td, "--train-root", td, "--tiers", "4b", "--pull", "4b", "--pull-host", "dcj@dcj-mini",
+                   "--pull-dir", "~/grux-eval/q4"])
+check("--pull-host parses; a ~/ pull dir is read as relative to the remote home (quoted, ~ would not expand)",
+      HA.pull_host == "dcj@dcj-mini" and HA.pull_dir == "grux-eval/q4" and HA.pull == ["4b"], f"{HA.pull_host} {HA.pull_dir}")
+check("the host keeps a 20 GB floor unless told otherwise", HA.pull_host_floor == t.DISK_FLOOR == 20e9 and g.parse_args(
+    ["--run", td, "--train-root", td, "--pull", "4b", "--pull-host", "h", "--pull-host-floor-gb", "10"]).pull_host_floor
+      == 10e9, str(HA.pull_host_floor))
+for argv, why in ((["--pull-host", "dcj@dcj-mini"], "--pull-host without --pull"),
+                  (["--pull", "4b", "--pull-host", "h", "--pull-dir", "~/"], "a pull dir that is the home itself"),
+                  (["--expect-sha", "4b=" + "f" * 63], "a 63-hex sha"), (["--expect-sha", "4b=" + "g" * 64], "a non-hex sha"),
+                  (["--expect-sha", "5b=" + "f" * 64], "an unknown tier"),
+                  (["--pull", "4b", "--pull-host", "h", "--pull-host-floor-gb", "-1"], "a negative host floor")):
+    try:
+        g.parse_args(["--run", td, "--train-root", td] + argv)
+        refused = False
+    except SystemExit:
+        refused = True
+    check(f"parse_args refuses {why}", refused)
+check("--expect-sha parses to {tier: lowercase hex}; none by default",
+      g.parse_args(["--run", td, "--train-root", td, "--expect-sha", "4b=" + "F" * 64]).expect_sha == {"4b": "f" * 64}
+      and g.parse_args(["--run", td, "--train-root", td]).expect_sha == {} and HA.pull_host and not
+      g.parse_args(["--run", td, "--train-root", td]).pull_host)
+
+HA.pull_host_floor = 0
+here = tempfile.mkdtemp()
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/workspace/gguf/gguf-m-Q4_K_M.gguf", bsha, HA)
+rf = os.path.join(rhome, "grux-eval", "q4", "gguf-m-Q4_K_M.gguf")
+check("with --pull-host the GGUF lands on the host, whole, under its name", r == "pulled dcj@dcj-mini:grux-eval/q4/"
+      "gguf-m-Q4_K_M.gguf" and os.path.exists(rf) and open(rf, "rb").read() == big, r)
+check("... and nothing of it is written here (no file, no .part)", os.listdir(here) == [], str(os.listdir(here)))
+check("... every ssh call went to the named host", {h_ for h_, _ in ssh_log()} == {"dcj@dcj-mini"}, str(ssh_log()[:2]))
+check("... and the name is given only after the sha256 is checked on the host",
+      [i for i, (_, c) in enumerate(ssh_log()) if "shasum" in c] < [i for i, (_, c) in enumerate(ssh_log()) if
+                                                                     c.startswith("mv -f")], str(ssh_log()))
+check("... leaving no .part on the host", rfiles() == ["grux-eval/q4/gguf-m-Q4_K_M.gguf"], str(rfiles()))
+os.remove(rf)
+
+box = Box(payload=big[:-1] + b"x")
+r = g.fetch_gguf(box, "4b", here, "/workspace/gguf/gguf-m-Q4_K_M.gguf", bsha, HA)
+check("a GGUF whose sha256 differs on the host is not kept there, after one retry",
+      r.startswith("failed: sha256") and "attempt 2 of 2" in r and len(box.gets) == 2 and rfiles() == [], f"{r} {rfiles()}")
+r = g.fetch_gguf(Box(payload=big, get_error="download cut: Write failed"), "4b", here, "/w/gguf-c.gguf", bsha, HA)
+check("a box download that fails partway leaves nothing on the host", r.startswith("failed: RuntimeError: download cut")
+      and rfiles() == [] and os.listdir(here) == [], f"{r} {rfiles()}")
+os.environ["FAKE_SSH_CUT"] = str(1 << 20)
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-c.gguf", bsha, HA)
+os.environ.pop("FAKE_SSH_CUT")
+check("ssh hanging up mid-stream (exit 0, no rc line) is a failure, not a hang, says what ssh said, and leaves "
+      "nothing named", r.startswith("failed:") and "ssh said: Connection to dcj-mini closed" in r and not os.path.exists(os.path.join(rhome, "grux-eval", "q4", "gguf-c.gguf"))
+      and len(box.gets) == 2, f"{r} {rfiles()}")
+os.environ["FAKE_SSH_GATE"] = "1"
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-g.gguf", bsha, HA)
+os.environ.pop("FAKE_SSH_GATE")
+check("a gated ssh (a sign-in URL, exit 0, nothing run) fails before any download", r.startswith("failed: dcj@dcj-mini:")
+      and box.gets == [], r)
+HA.pull_host_floor = 1e18
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-d.gguf", bsha, HA)
+check("the host keeps its free-disk floor: short of it, skipped with the reason, nothing downloaded",
+      r.startswith("skipped: dcj@dcj-mini needs") and box.gets == [] and rfiles() == [], r)
+HA.pull_host_floor = 0
+box = Box(payload=big, sizes={"stat": "?"})
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-s.gguf", bsha, HA)
+check("an unreadable size on the box is skipped, nothing sent", r == "skipped: size unreadable" and box.gets == [], r)
+NA = argparse.Namespace(pull=["4b"], pull_host="", pull_dir="grux-eval/q4")
+t.DISK_FLOOR = 0
+r = g.fetch_gguf(Box(payload=payload), "4b", here, "/w/g.gguf", sha, NA)
+check("without --pull-host a pull still comes here, as before", r.startswith("pulled " + here), r)
+os.remove(os.path.join(here, "g.gguf"))
+
+import train_box  # noqa: E402  the real TrainBox.get, writing through /dev/fd into the pipe
+
+
+class FakeFS:
+    def download_files(self, reqs, timeout=None):
+        with open(reqs[0].destination, "wb") as f:   # as the SDK does: open(dst, "wb"), write chunks, close
+            for i in range(0, len(big), 65536):
+                f.write(big[i:i + 65536])
+        return [types.SimpleNamespace(error=None)]
+
+
+if not hasattr(sys.modules["daytona"], "FileDownloadRequest"):
+    sys.modules["daytona"].FileDownloadRequest = lambda source, destination=None: types.SimpleNamespace(
+        source=source, destination=destination)
+tb = object.__new__(train_box.TrainBox)
+tb.sb = types.SimpleNamespace(fs=FakeFS())
+r = g.fetch_to_host(tb, "/w/gguf-t.gguf", bsha, len(big), HA)
+check("the real TrainBox.get streams through /dev/fd into ssh", r == "pulled dcj@dcj-mini:grux-eval/q4/gguf-t.gguf"
+      and open(os.path.join(rhome, "grux-eval", "q4", "gguf-t.gguf"), "rb").read() == big and os.listdir(here) == [], r)
+t.DISK_FLOOR = _floor
+
+PH = argparse.Namespace(tiers=[], train_root=tempfile.mkdtemp(), meter=meter, shipped=False, quant={}, gpu_of={},
+                        pull_host="", pull_dir="grux-eval/q4", pull_host_floor=0)
+base_bad, _ = g.preflight(PH, fetch=fetch)
+PH.pull_host = "dcj@dcj-mini"
+ok_bad, ok_facts = g.preflight(PH, fetch=fetch)
+os.environ["FAKE_SSH_GATE"] = "1"
+gate_bad, _ = g.preflight(PH, fetch=fetch)
+os.environ.pop("FAKE_SSH_GATE")
+check("preflight ($0, before any box) refuses a --pull-host it cannot write to, and only that",
+      [x for x in gate_bad if x not in base_bad] and all(x.startswith("--pull-host: dcj@dcj-mini:")
+                                                         for x in gate_bad if x not in base_bad), str(gate_bad))
+check("... and passes a reachable one, recording its free disk", ok_bad == base_bad
+      and isinstance(ok_facts.get("pull_host_free_gb"), float), f"{ok_bad} {ok_facts.get('pull_host_free_gb')}")
+PH.pull_host_floor = 1e18
+full_bad, _ = g.preflight(PH, fetch=fetch)
+check("... and refuses a host already under its floor (a box would score the GGUF and leave with it)",
+      [x for x in full_bad if x not in base_bad] and all("under its" in x for x in full_bad if x not in base_bad),
+      str(full_bad))
+g.SSH = saved_ssh
+
 # --------------------------------------------------------------------------- 7. host refusal before any download
 class SmallBox(Box):
     def sh(self, cmd, timeout=None):
@@ -908,6 +1061,28 @@ fin = g.status(os.path.join(tr4, "9b"))
 check("a tier is not \"scored\" while its GGUF is being pulled, and is once the pull is in (2026-11-29)",
       at_pull == [None] and st == "scored" and fin.get("stage") == "scored"
       and fin.get("gguf_download") == "pulled /w/g.gguf", f"{at_pull} {st} {fin}")
+tr5 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr5, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr5, "4b", "manifest.json"), "w"))
+TE = argparse.Namespace(train_root=tr5, quant={"4b": "Q4_K_M"}, serial_chat=[], pull=[], passes=1,
+                        expect_sha={"4b": "f" * 64})
+calls = []
+g.check_import = lambda *x: (calls.append("import"), None)[1]
+g.evaluate = lambda *x: (calls.append("evaluate"), "scored")[1]
+eb = ConvertFails()
+st = g.run_tier(eb, Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+est = g.status(os.path.join(tr5, "4b"))
+check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case",
+      st == "stopped" and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
+      and any("ollama rm" in c for c in eb.cmds), f"{st} {calls} {est}")
+tr6 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr6, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr6, "4b", "manifest.json"), "w"))
+TE.train_root, TE.expect_sha = tr6, {"4b": "0" * 64}
+st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+man6 = json.load(open(os.path.join(tr6, "4b", "gguf-manifest.json")))
+check("... and the same bytes go on to be scored, the match on the record", st == "scored"
+      and calls == ["import", "evaluate"] and man6.get("gguf_sha256_match") is True, f"{st} {calls} {man6}")
 g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat = saved_fns
 
 # --------------------------------------------------------------------------- 10. a GPU shortage is waited out
