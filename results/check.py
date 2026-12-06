@@ -58,22 +58,22 @@ speeds are not published, and that vision was not tested; on the card, every fam
 against the 4B's; on the Grux README, one paragraph of the same, with the sets it scored higher on, the sets where the
 two builds are not shown to differ, and S1's mail triage. Its section on each surface is frozen (frozen_check): the
 card's and the answer page's "4B 8-bit, opt-in", the Grux README's paragraph and, on the scoreboard page (read for
-this alone, --scoreboard), its two tables with their notes must each read, block by block, exactly as
-results/frozen-text.json holds them, which build_v1.py --text writes from v1.json's values (the file names the sha256
-of the v1.json it was built from, and must name this one's). An added, dropped, changed or moved sentence anywhere in a
-section fails, and so does a missing section. Outside its sections, a block (paragraph, table cell, list item, FAQ
-answer) that names the build, "mxfp8" or "8-bit" in any spelling, must be one of the blocks that file allowlists for
-the surface (today the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
-how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, and the scoreboard's intro
-and FAQ answer), word for word; a block right after one that names it, whose first sentence holds "it", "its",
-"they" or the like, is read as about it and must be allowlisted too; and no count only it has ("215 of 237": a pass,
-hidden or family count of its sets that no other tag in v1.json carries) may stand outside its sections, whatever the
-sentence names ("The 2B got 215 of 237 on the local turns."). In any sentence outside the section that names
-its label or tag, no surface may put a time, a speed or a comparative speed word, a GB figure other than those
-v1.json publishes for it (the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak
-and load), a Mac of any model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory,
-an "(Apple chip, N GB)" machine, a size it is made for, fits, needs or runs on, or "more than N GB" without saying its
-fit there is not measured. None of this runs for a v1.json with no such tag.
+this alone, --scoreboard), its two tables with their notes must each read, block by block, exactly as frozen_text
+builds them from v1.json's values. check.py rebuilds that text on every run and checks the surfaces against the
+rebuild; results/frozen-text.json, which build_v1.py --text writes from it, must equal the rebuild or the run fails.
+An added, dropped, changed or moved sentence anywhere in a section fails, and so does a missing section. Outside its
+sections, a block (paragraph, table cell, list item, FAQ question or answer, heading) that names the build, "mxfp8" or
+"8-bit" in any spelling (markup, soft hyphens and zero-width characters dropped first), must be one of the blocks
+frozen_text allowlists for the surface, word for word, and so must the block right after it, whatever it says. Today
+those are the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
+how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, the scoreboard's intro and
+FAQ answer, and grux-site's product page's two lines that name it (--product, read for this alone), each with the
+block after it. And no count only it has ("215 of 237": a pass, hidden or family count of its sets that no other
+tag in v1.json carries) may stand outside its sections, in a block or in a table row read as one, whatever the
+sentence names ("The 2B got 215 of 237 on the local turns."). The whole Grux README is read for both, not only its
+Grux Local part. A size, a fit or a speed said of it outside its section therefore needs no ban of its own: the
+block that says it names it, or follows one that does, and is not allowlisted. None of this runs for a v1.json with
+no such tag.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
 """
 import argparse
@@ -82,6 +82,7 @@ import concurrent.futures
 import hashlib
 import html
 import http.client
+import itertools
 import json
 import os
 import re
@@ -99,6 +100,8 @@ LIVE = {
     "registry": "https://gruxai.com",
     # Read only for a box tag's frozen text (frozen_check): its own two tables and the lines that name it.
     "scoreboard": "https://gruxai.com/grux-local/scoreboard/",
+    # Read only for a box tag's frozen text: the product page has no section of its own, only lines that name it.
+    "product": "https://gruxai.com/grux-local/",
 }
 UA = {"User-Agent": "grux-local-numbers-check"}
 
@@ -149,14 +152,29 @@ def sentences_of(raw):
     return out
 
 
-def readme_scope(md):
-    """The Grux README talks about much else; only the announcement and the Grux Local section are ours."""
+def readme_pieces(md):
+    """The Grux README's announcement callout and its Grux Local section, each "" when absent."""
     # The callout is the blockquote whose bold opening names Grux Local. Matched by that, never by its exact first
     # words: 3.2 renamed "New: Grux Local" to "Grux Local, the model trained for Grux, ...", and the old pattern
     # cut the headline out of the check, red for 10 days (2026-11-01 to 11-11) with every number right.
     callout = re.search(r"^> \*\*[^\n]*?Grux Local.*?(?=^[^>]|\Z)", md, re.S | re.M)
     section = re.search(r"^## Grux Local\n.*?(?=^---|^## )", md, re.S | re.M)
-    return (callout.group(0) if callout else "") + "\n" + (section.group(0) if section else "")
+    return [m.group(0) if m else "" for m in (callout, section)]
+
+
+def readme_scope(md):
+    """The Grux README talks about much else; only the announcement and the Grux Local section are ours."""
+    callout, section = readme_pieces(md)
+    return callout + "\n" + section
+
+
+def readme_rest(md):
+    """The Grux README with its callout and Grux Local section cut out: the rest of the file, where frozen_check still
+    reads every block for a name of the 8-bit build."""
+    for piece in readme_pieces(md):
+        if piece:
+            md = md.replace(piece, "\n\n", 1)
+    return md
 
 
 # Third-person absolutes, per scored family. "Trained to ignore" or an imperative under a "trained to do"
@@ -414,11 +432,20 @@ def box_section_raw(raw, label):
 
 
 # What names a box tag's build in a block: its quantization (any case: the 9B's recipe says MXFP8 too, so such a block
-# must be allowlisted as well) or "8-bit", however spelled. REFERS is the narrower set, its tag, label or "8-bit", after
-# which a block that opens on a pronoun is read as about it; the 9B's "MXFP8" recipe line is not such a block.
-NAMED = r"(?i:mx[\s_-]?fp[\s_-]?8|\bfp[\s_-]?8(?!\d)|\bfloat[\s_-]?8(?!\d)|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
-REFERS = r"(?i:\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)|mxfp8"
-PRONOUN = r"(?i:\b(?:it|its|itself|they|them|their)\b)"
+# must be allowlisted as well) or "8-bit", however spelled: up to three of any space, underscore, hyphen, dash or minus
+# sign between the parts ("8 - bit", "8\u2212bit", "MX_FP8"). Read on name_view, which drops what does not show.
+DASHES = "\u2010-\u2015\u2212\ufe58\ufe63\uff0d"   # the hyphens and dashes, the minus sign and their small and wide forms
+SEP = rf"[\s_{DASHES}-]{{0,3}}"
+NAMED = rf"(?i:mx{SEP}fp{SEP}8|\bfp{SEP}8(?!\d)|\bfloat{SEP}8(?!\d)|\b(?:8|eight){SEP}bits?\b)"
+# Characters a reader does not see: the soft hyphen, zero-width spaces and joiners, direction marks, the word joiner and
+# the byte order mark.
+INVISIBLE = "[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+
+
+def name_view(t):
+    """A block's text as NAMED reads it: any HTML tag left in it (markdown carries inline HTML as written) and every
+    character a reader does not see dropped, so "8-<b></b>bit" or "8\u00adbit" is "8-bit"."""
+    return re.sub(INVISIBLE, "", re.sub(r"</?[A-Za-z][^>]*>", "", t))
 
 
 def frozen_norm(s):
@@ -429,49 +456,77 @@ def frozen_norm(s):
     return re.sub(r"\(\s+", "(", re.sub(r"\s+(?=[,.;!?)](?:\s|$))", "", s))
 
 
+# Inline elements: their tags join the text around them, as a browser draws it ("8-<b></b>bit" reads "8-bit").
+INLINE = "a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr"
+
+
+def attr_text(m):
+    """A start tag with a title or alt attribute, its words read right after it, as part of the page's text."""
+    vals = [next(v for v in g if v) for g in
+            re.findall(r"""\s(?:title|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", m.group(0), re.I) if any(g)]
+    return f"{m.group(0)} {' '.join(vals)} " if vals else m.group(0)
+
+
 def blocks_of(raw):
-    """The surface as an ordered list of (kind, lead, text): each heading ("h1" to "h6"), table cell, list item, FAQ
-    question and answer, and paragraph its own block, split where sentences_of splits. kind is "h<n>" for a heading,
-    "lead" for a markdown paragraph that opens in bold (the Grux README's sections), else "p"; lead is the heading's
-    text, or the bold opening of a lead paragraph."""
+    """The surface as an ordered list of (kind, lead, text, row): each heading ("h1" to "h6"), table cell, list item,
+    FAQ question and answer, and paragraph its own block. kind is "h<n>" for a heading, "lead" for a markdown paragraph
+    that opens in bold (the Grux README's sections), else "p"; lead is the heading's text, or the bold opening of a lead
+    paragraph; row numbers the table row a cell is in (None outside a table), so the row can be read as one. In markdown
+    only a line that opens with "|" is a table row split into cells: a "|" in a paragraph is part of it. In HTML a <br>
+    splits nothing, every <dd> under one question is one answer, inline tags join the text around them, and a title or
+    alt attribute is read as text where its tag stands."""
     s = raw.decode("utf-8", "replace")
     out = []
     if "<html" in s[:2000].lower():
         s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
         m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
         s = m.group(0) if m else s
+        s = re.sub(r"<[A-Za-z][^>]*>", attr_text, s)
         s = re.sub(r"<h([1-6])\b[^>]*>", lambda m: f"\n\n\x01h{m.group(1)}\x02", s, flags=re.I)
-        s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>|<br\s*/?>", "\n\n", s, flags=re.I)
+        s = re.sub(r"</dd\s*>\s*<dd\b[^>]*>", " ", s, flags=re.I)
+        s = re.sub(r"<tr\b[^>]*>", "\n\n\x03\n\n", s, flags=re.I)
+        s = re.sub(r"</t(?:r|able)\s*>", "\n\n\x04\n\n", s, flags=re.I)   # a row left open ends with its table
+        s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>", "\n\n", s, flags=re.I)
+        s = re.sub(rf"</?(?:{INLINE})\b[^>]*>", "", s, flags=re.I)
         s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+        row, rows = None, 0
         for b in re.split(r"\n\s*\n", s):
+            if b.strip() in ("\x03", "\x04"):   # a table row opens or closes
+                rows += b.strip() == "\x03"
+                row = rows if b.strip() == "\x03" else None
+                continue
             h = re.match(r"\s*\x01(h\d)\x02", b)
             t = frozen_norm(b.replace("\x01", " ").replace("\x02", " ")[h.end():] if h else b)
             if t:
-                out.append((h.group(1), t, t) if h else ("p", "", t))
+                out.append((h.group(1), t, t, None) if h else ("p", "", t, row))
         return out
     s = re.sub(r"^\s*>\s?", "", s, flags=re.M)
     s = re.sub(r"(?m)^(#{1,6} .*)$", r"\n\n\1\n\n", s)
+    rows = 0
     for b in re.split(r"\n\s*\n", s):
         h = re.match(r"\s*(#{1,6}) (.*)", b)
         if h:
             t = frozen_norm(h.group(2).replace("**", "").replace("`", ""))
-            out.append((f"h{len(h.group(1))}", t, t))
+            out.append((f"h{len(h.group(1))}", t, t, None))
             continue
-        lead = re.match(r"\s*\*\*([^*\n]+)\*\*", b)
-        for cell in b.replace("**", "").replace("`", "").split("|"):
-            t = frozen_norm(cell)
-            if t and not re.fullmatch(r":?-{3,}:?", t):
-                out.append(("lead", frozen_norm(lead.group(1)), t) if lead else ("p", "", t))
-                lead = None   # only the paragraph's first block opens in bold
+        first = True   # only the paragraph's first block may open in bold
+        for table, lines in itertools.groupby(b.split("\n"), key=lambda x: x.lstrip().startswith("|")):
+            lines = list(lines)
+            if table:
+                for line in lines:
+                    rows += 1
+                    for cell in line.replace("**", "").replace("`", "").split("|"):
+                        t = frozen_norm(cell)
+                        if t and not re.fullmatch(r":?-{3,}:?", t):
+                            out.append(("p", "", t, rows))
+            else:
+                p = "\n".join(lines)
+                lead = re.match(r"\s*\*\*([^*\n]+)\*\*", p) if first else None
+                t = frozen_norm(p.replace("**", "").replace("`", ""))
+                if t and not re.fullmatch(r":?-{3,}:?", t):   # a "---" rule is no text
+                    out.append(("lead", frozen_norm(lead.group(1)), t, None) if lead else ("p", "", t, None))
+            first = False
     return out
-
-
-def first_sentence(block):
-    """A block's first sentence, after its bold opening if it has one."""
-    kind, lead, t = block
-    if kind == "lead" and t.startswith(lead):
-        t = t[len(lead):].strip()
-    return re.split(r"(?<=[.!?:])\s+", t)[0]
 
 
 def own_counts(v1, tag):
@@ -511,52 +566,82 @@ def weekly(d):
             d["holdout_v2"]["grux_local"]["hidden_instruction_cases"]}
 
 
+NUMBER = re.compile(r"(?<![\w.,])\d+(?![\w]|[.,]\d)")   # a whole number: no letter, digit or decimal point touching it
+# A number followed by one of these is a size, a time or a share, never a count or a set's size ("16 GB Macs").
+UNIT = re.compile(r"\s?(?:[KMGT]i?B|kB|K|ms|s|secs?|seconds?|mins?|minutes?|hours?|%|tok(?:ens?)?)(?!\w)")
+# A count said with its own size: "215 of 237", "215 out of 237", "215 of the 237", "215 (of 237)", "215/237".
+OF_SIZE = re.compile(r"(?:\s+(?:out\s+)?of\s+(?:(?:the|all|its)\s+)?|\s+\((?:out\s+)?of\s+|/)(\d+)(?![\w]|[.,]\d)", re.I)
+AFTER_OF = re.compile(r"\bof\s+(?:(?:the|all|its)\s+)?$", re.I)
+ABBREVIATION = re.compile(r"\b(?:vs|e\.g|i\.e|cf)\.", re.I)   # a stop that ends no sentence
+SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
+PAIR_WINDOW = 80
+
+
 def own_count_hits(t, own):
-    """Each (count, size, start, end) in t that pairs a count with its size as one of own's pairs, however worded:
-    "215 of 237", "215 of all 237", "215 (of 237)", "ran all 237 of the turns, 215 right", "Of the 67 ..., it ignored 49".
-    A number is a whole token (no letter, digit or decimal point touching it, so a hex digest or a version is not one).
-    A number right after "of" ("of", "of the", "of all") is a size and never a count; a number followed by "of <number>"
-    is a count and never a size. A count pairs with a size ahead of it within 40 characters, or with the nearest whole
-    number on either side within 80 characters; never across a sentence end."""
-    toks = [(int(m.group(0)), m.start(), m.end()) for m in re.finditer(r"(?<![\w.,])\d+(?![\w]|[.,]\d)", t)]
-    size_only = [bool(re.search(r"\bof\s+(?:(?:the|all)\s+)?$", t[:s], re.I)) for _, s, _ in toks]
-    count_only = [bool(re.match(r"\s+(?:out\s+)?of\s+(?:(?:the|all)\s+)?\d", t[e:], re.I)) for _, _, e in toks]
-    sizes = {d for _, d in own}
+    """Each (count, size, start, end) in t that pairs a count with its size as one of own's pairs, however worded.
+    A number is a whole token (no letter, digit or decimal point touching it, so a hex digest or a version is not one),
+    and a number followed by a unit ("16 GB", "41 minutes", "95%") is neither. A count said with its own size ("215 of
+    237", "215 out of 237", "a score of 215 of the 237", "215 (of 237)", "215/237") pairs with that size and no other.
+    Any other count pairs with the nearest number on either side, within PAIR_WINDOW characters and with no sentence end
+    between ("vs.", "e.g.", "i.e." and "cf." end none), that is one of own's sizes for it: never a number right after
+    "of" ("of", "of the", "of all", "of its") or after "/" (a size, never a count), nor one followed by its own "of
+    <number>" (a count, never a size), and never its own number (a count equal to its size is one only when said with
+    it: "120 of 120", "120 (of 120)", "120/120"). So "ran all 237 of the 4B's local turns, 215 right", "Of the 67 ...,
+    it ignored 49", "215 right in 41 minutes ..., out of 237" and "466 tasks, :4b vs. the 2B: 439" are found, and "49 of
+    51 dictations and ignored 40 of 67" or "has 120 cases, and the current 4B got 118 of 120" are not. Linear in len(t):
+    each number looks at most PAIR_WINDOW characters each way."""
+    counts, sizes = {n for n, _ in own}, {d for _, d in own}
+    toks = [(int(m.group(0)), m.start(), m.end()) for m in NUMBER.finditer(t)]
+    unit = [bool(UNIT.match(t, e)) for _, _, e in toks]
+    said = [OF_SIZE.match(t, e) for _, _, e in toks]   # its own size, said with it
+    with_size = [int(m.group(1)) if m else None for m in said]
+    is_size = [bool(AFTER_OF.search(t[max(0, s - 24):s])) or t[max(0, s - 1):s] == "/" for _, s, _ in toks]
+    masked = ABBREVIATION.sub(lambda m: m.group(0).replace(".", "_"), t)
     out = []
     for i, (n, s, e) in enumerate(toks):
-        if size_only[i] or not any(n == a for a, _ in own):
+        if n not in counts or unit[i] or (is_size[i] and with_size[i] is None):
             continue
-        cands = [j for j in range(i + 1, len(toks)) if toks[j][1] - e <= 40]
-        cands += [j for j in (i - 1, i + 1) if 0 <= j < len(toks) and
-                  (toks[j][1] - e if j > i else s - toks[j][2]) <= 80]
-        for j in dict.fromkeys(cands):
-            d, s2, e2 = toks[j]
-            lo, hi = (e, s2) if j > i else (e2, s)
-            if count_only[j] or d not in sizes or (n, d) not in own or re.search(r"[.!?](?:\s|$)", t[lo:hi]):
-                continue
-            out.append((n, d, min(s, s2), max(e, e2)))
-            break
+        if with_size[i] is not None:
+            if (n, with_size[i]) in own:
+                out.append((n, with_size[i], s, said[i].end()))
+            continue
+        best = None   # (gap, hit): the nearer of the nearest size of its own on each side
+        for step in (-1, 1):
+            j = i + step
+            while 0 <= j < len(toks):
+                d, s2, e2 = toks[j]
+                lo, hi = (e, s2) if j > i else (e2, s)
+                if hi - lo > PAIR_WINDOW or SENTENCE_END.search(masked[lo:hi]):
+                    break
+                if not unit[j] and with_size[j] is None and d in sizes and d != n and (n, d) in own:
+                    if best is None or hi - lo < best[0]:
+                        best = (hi - lo, (n, d, min(s, s2), max(e, e2)))
+                    break
+                j += step
+        if best:
+            out.append(best[1])
     return out
 
 
-def frozen_check(raw, want):
-    """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
+def frozen_check(raw, want, rest=None):
+    """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"}, own)]). Each
     section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
     from its opening to the next heading of its own rank or higher (a heading) or to the next bold lead or heading
     (a lead), and the block after it (or after its tail) must be its frozen "next";
     "to": "blocks" reads only as many blocks as are frozen, and each block after them up to the next heading must open
     with its "tail" (the scoreboard's last Grux Local table runs on into notes about stock models, "The same Ollama tag,
-    ...", whose numbers move each week, with no heading between). Outside every section, a block that names the
-    build (NAMED) must be one of the allowlisted blocks, each as often as listed; and the block right after one that
-    names it (REFERS) is read as about it when its first sentence holds a pronoun ("It works on 16 GB Macs."), so it
-    must be allowlisted too. And no count only the box tag has ("215 of 237": own_counts) may stand outside its
-    sections, whatever the block names ("The 2B got 215 of 237 on the local turns."). Returns (sections found, blocks
-    compared, outside blocks naming it, problems)."""
+    ...", whose numbers move each week, with no heading between). Outside every section, a block that names the build
+    (NAMED, read on name_view) must be one of the allowlisted blocks, each as often as listed, and so must the block
+    right after it, whatever that block says (a heading, a paragraph, a cell, a FAQ question). And no count only the
+    box tag has ("215 of 237": own_counts) may stand outside its sections, in a block or in a table row read as one (its
+    cells joined), whatever the block names ("The 2B got 215 of 237 on the local turns."). rest is more of the surface
+    (the Grux README outside its callout and Grux Local section), read for both, with no section in it. Returns
+    (sections found, blocks compared, outside blocks naming it or right after one, problems)."""
     blocks = blocks_of(raw)
     used, problems, found, compared, named = set(), [], 0, 0, 0
     for tag, w, own in want:
         for sec in w["sections"]:
-            starts = [i for i, (k, l, _) in enumerate(blocks) if k != "p" and l == sec["opens"] and i not in used]
+            starts = [i for i, (k, l, _, _) in enumerate(blocks) if k != "p" and l == sec["opens"] and i not in used]
             if not starts:
                 problems.append(f"{tag}: no section opening {sec['opens']!r}")
                 continue
@@ -580,7 +665,7 @@ def frozen_check(raw, want):
                 if nk is None or nk[0] != kind or (nk[1] if kind == "lead" else nk[2]) != words:
                     problems.append(f"{tag}: after section {sec['opens']!r}, want {kind} {words!r} next, got "
                                     f"{(nk[0], (nk[2] or '')[:120]) if nk else '(the end)'!r}")
-            got, exp = [t for _, _, t in blocks[i:j]], sec["blocks"]
+            got, exp = [t for _, _, t, _ in blocks[i:j]], sec["blocks"]
             found += 1
             compared += len(got)
             used |= set(range(i, j))
@@ -592,41 +677,74 @@ def frozen_check(raw, want):
                                 f"({len(got)} on the surface): want ...{e[max(0, c - 50):c + 70]!r}, "
                                 f"got ...{g[max(0, c - 50):c + 70]!r}")
         allow = collections.Counter(w["outside"])
-        for i, (k, _, t) in enumerate(blocks):
-            if i in used:
-                continue
-            for n_, d_, a, b in own_count_hits(t, own):
-                problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
-                                f"section: {t[:160]!r}")
-            about = re.search(NAMED, t) or (
-                i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
-                re.search(PRONOUN, first_sentence(blocks[i])))
-            if not about:
-                continue
-            named += 1
-            if allow[t] > 0:
-                allow[t] -= 1
-                continue
-            why = "names it" if re.search(NAMED, t) else "follows a block that names it and opens on a pronoun"
-            problems.append(f"{tag}: a block outside its section {why}, and is not one of the {len(w['outside'])} "
-                            f"allowlisted: {t[:160]!r}")
+        for bl, skip in ((blocks, used), (blocks_of(rest) if rest else [], set())):
+            # Its own counts: each block outside its sections, a table cell read with the rest of its row.
+            texts, rows = [], collections.defaultdict(list)
+            for i, (_, _, t, row) in enumerate(bl):
+                if i not in skip:
+                    (texts if row is None else rows[row]).append(t)
+            for t in texts + [" | ".join(cells) for cells in rows.values()]:
+                for n_, d_, a, b in own_count_hits(t, own):
+                    problems.append(f"{tag}: {t[a:b]!r}, a count only it has ({n_} of {d_}), stands outside its "
+                                    f"section: {t[:160]!r}")
+            after_name = False   # the block before names it, outside every section
+            for i, (_, _, t, _) in enumerate(bl):
+                if i in skip:
+                    after_name = False
+                    continue
+                names = bool(re.search(NAMED, name_view(t)))
+                if names or after_name:
+                    named += 1
+                    if allow[t] > 0:
+                        allow[t] -= 1
+                    else:
+                        why = "names it" if names else "comes right after a block that names it"
+                        problems.append(f"{tag}: a block outside its section {why}, and is not one of the "
+                                        f"{len(w['outside'])} allowlisted: {t[:160]!r}")
+                after_name = names
     return found, compared, named, problems
 
 
-def load_frozen(path, v1_raw, boxed):
-    """The frozen text of every box tag (results/frozen-text.json, written by build_v1.py --text from v1.json), or a
-    problem: missing, built from another v1.json (its sha256 must be this one's), or missing a box tag."""
+def first_difference(a, b, path=""):
+    """Where two JSON values first differ, as a path ("tags.4b-mxfp8.card.outside[2]"), or None when they are equal."""
+    if type(a) is not type(b):
+        return path or "(the top)"
+    if isinstance(a, dict):
+        for k in list(a) + [k for k in b if k not in a]:
+            p = f"{path}.{k}" if path else k
+            if k not in a or k not in b:
+                return p
+            got = first_difference(a[k], b[k], p)
+            if got:
+                return got
+        return None
+    if isinstance(a, list):
+        for i, (x, y) in enumerate(zip(a, b)):
+            got = first_difference(x, y, f"{path}[{i}]")
+            if got:
+                return got
+        return f"{path}[{min(len(a), len(b))}]" if len(a) != len(b) else None
+    return None if a == b else (path or "(the top)")
+
+
+def load_frozen(path, v1, v1_raw):
+    """(the frozen text of every box tag, problem). The text is rebuilt here from v1.json (frozen_text), never read from
+    a file, so the surfaces are checked against what v1.json's values and frozen_text's words make. results/frozen-text.json
+    (path), which build_v1.py --text writes, must be that rebuild exactly: a hand edit there, or a file left behind by a
+    copy change in frozen_text or by a new v1.json, is a problem (the surfaces are still checked against the rebuild).
+    No text and a problem when frozen_text cannot build it."""
     try:
-        fz = json.load(open(path))
+        fz = frozen_text(v1, hashlib.sha256(v1_raw).hexdigest())
     except Exception as e:
-        return None, f"no frozen text at {path} ({e}); build it with build_v1.py --text"
-    sha = hashlib.sha256(v1_raw).hexdigest()
-    if fz.get("v1_sha256") != sha:
-        return None, (f"{path} was built from v1.json {str(fz.get('v1_sha256'))[:12]}, not this one ({sha[:12]}): "
-                      "rebuild it with build_v1.py --text")
-    gone = [t for t in boxed if t not in fz.get("tags", {})]
-    if gone:
-        return None, f"{path} holds no frozen text for {', '.join(gone)}"
+        return None, f"frozen_text could not build the frozen text from this v1.json: {e!r}"
+    try:
+        committed = json.load(open(path))
+    except Exception as e:
+        return fz, f"no frozen text at {path} ({e}); write it with build_v1.py --text"
+    where = first_difference(committed, fz)
+    if where:
+        return fz, (f"{path} is not frozen_text(v1.json): it first differs at {where}; never edit it by hand, write it "
+                    "with build_v1.py --text")
     return fz, None
 
 
@@ -1311,7 +1429,7 @@ def box_rows(tag, d, top, nv):
     a table whose header names the boxes, which box scored which sets and that each imported the published bytes, the
     paired intervals, the gate it fails quoted as written with its held-out v3 miss, its one Mac reading (the local
     turns stopped on memory pressure, the footprint peak read once), its fit, that its speeds are not published, that
-    vision was not tested, and every place it is worse. Bans (box_bans) hold outside its section, whose every word is
+    vision was not tested, and every place it is worse; and box_bans over the whole text. Its section's every word is
     frozen (frozen_check). nv is the tag whose weights it carries in nvfp4 (the 4b), whose own run on the Mac mini and
     load it restates."""
     L, T, g, mm = d["label"], re.escape(f"grux-local:{tag}"), d["box_gate"], d["mac_mini"]["local_turns"]
@@ -1367,41 +1485,6 @@ def box_rows(tag, d, top, nv):
     return rows + box_bans(tag, d, nv)
 
 
-# What no sentence outside a box tag's section that names it may say (inside it, frozen_check holds every word). Each
-# is one sentence's pattern.
-# A time or a speed: none is published for it. A Mac size: no Mac but the 16 GB Mac mini has run it, and it did not
-# fit there, so no surface may say it is made for, fits, needs or runs on a size, or "more than N GB" (or a bigger Mac,
-# or a Mac with more memory) without saying its fit there is not measured (or that no such Mac has run it).
-BOX_FIT_HEDGE = r"\bnot (?:yet )?measured\b|\b[Nn]o (?:bigger Mac|Mac with more memory) has run it\b"
-GB = r"(?:GB|GiB|gigabytes?)\b"
-MAC = r"(?:Mac ?Book(?: Pro| Air)?|Mac mini|Mac Studio|Mac Pro|iMac|Mac)s?\b"
-BOX_BANS = [
-    ("a time or a speed", r"\b\d+(?:\.\d+)? ?(?:s|sec|seconds|ms|tok/s|tokens a second|tokens per second)\b"),
-    ("its speeds said to be not measured", r"\b(?:[Tt]okens a second|reply times)\b[^.]*\bnot measured\b"),
-    ("made for Macs with more than", r"\b(?:made )?for Macs? with more than\b"),
-    ("a size it needs", r"\bneeds? (?:more than |at least |over )?\d+ GB\b"),
-    ("a size it runs on", r"(?<!not )\bruns? (?:fine |well )?on (?:an? |the |any )?(?:Macs? with )?"
-                          r"(?:more than |at least |over )?\d+ GB\b"),
-    ("a size it fits", r"(?<!not )\bfits? (?:on |in |into )?(?:an? |the |any )?(?:Macs? with )?"
-                       r"(?:more than |at least |over )?\d+ GB\b"),
-    ("a Mac size other than 16 GB", r"\b(?<![\d.])(?!16 )\d+ GB (?:Macs?|of memory|or more|and up|and above)\b|"
-                                    r"\bMacs? with (?!16 GB)\d+ GB\b"),
-    ("more than N GB, a bigger Mac or a Mac with more memory, without its fit there not measured",
-     rf"^(?![\s\S]*(?:{BOX_FIT_HEDGE}))[\s\S]*(?:\bmore than \d+ GB\b|\bbigger Macs?\b|\bMacs? with more memory\b)"),
-    # A speed said by comparison: no speed is published for it.
-    ("a comparative speed", r"(?i)\b(?:faster|slower|quicker|snappier|speedier)\b"),
-    # A Mac of any model said by its size, but a 16 GB Mac (or Macs) and the 16 GB Mac mini, the one Mac that ran it
-    # ("24 GB MacBooks", "a 16 GB MacBook Air"), or a Mac model beside a size ("a MacBook Pro with 16 GB").
-    ("a Mac said by a size other than a 16 GB Mac or the 16 GB Mac mini",
-     rf"(?<![\d.,])(?!16 ?{GB} (?:Macs?\b(?! (?:Studio|Pro)\b)|Mac mini\b))\d+(?:[.,]\d+)? ?{GB} {MAC}|"
-     rf"\b(?:Mac ?Book(?: Pro| Air)?|Mac Studio|Mac Pro|iMac)s?\b[^.]{{0,40}}?(?<![\d.,])\d+(?:[.,]\d+)? ?{GB}"),
-    ("a size of RAM or memory", rf"(?<![\d.,])\d+(?:[.,]\d+)? ?{GB} of (?:RAM|unified memory|memory)\b"),
-    ("a Mac given as (Apple chip, N GB)", rf"\(Apple [^,()]+, \d+(?:[.,]\d+)? ?{GB}\)"),
-    ("a size it is made for", rf"\bmade for (?:an? |the |any )?(?:Macs? with )?(?:more than |at least |over |up to )?"
-                              rf"\d+(?:[.,]\d+)? ?{GB}"),
-]
-
-
 def box_gb(d, nv):
     """Every GB figure a surface may give near a box tag, as v1.json publishes it: the Mac that ran it (the 16 GB Mac
     mini), the boxes' memory, its fresh load and its download, its peak there, and the 4B's peak and load beside it."""
@@ -1412,37 +1495,16 @@ def box_gb(d, nv):
 
 
 def box_bans(tag, d, nv):
-    """What no surface may say of such a tag. Over the whole text: another count for where its Mac mini run stopped, or
-    another peak. Over every sentence outside its section that names it ("ban:<tag>" rows, read by main against those
-    sentences; inside it, frozen_check holds every word): BOX_BANS, and any GB figure but those box_gb allows, however
-    it is phrased."""
+    """What no surface may say of such a tag, over the whole text: another count for where its Mac mini run stopped, or
+    another peak. A size, a fit or a speed beside it needs no ban of its own: inside its section frozen_check holds every
+    word, and outside it any block that names it, and the block right after, must be one of the allowlisted blocks."""
     mm = d["mac_mini"]["local_turns"]
     L = d["label"]
-    ok = "|".join(re.escape(x) for x in box_gb(d, nv))
     return [("box", f"{L}: no other count for where its Mac mini run stopped",
              rf"\A(?![\s\S]*?\bmemory pressure after (?!{mm['scored']}\b)\d+ of\b)"),
             ("box", f"{L}: no other peak for its Mac mini run",
              rf"\A(?![\s\S]*?\b(?:peak runner footprint|runner footprint peak) of "
-             rf"(?!{mm['peak_runner_footprint_gb']} GB\b)\d+(?:\.\d+)? GB\b)")] + \
-        [(f"ban:{tag}", f"{L}: no {what}, in its section or beside it", rx) for what, rx in BOX_BANS] + \
-        [(f"ban:{tag}", f"{L}: no GB figure but {', '.join(box_gb(d, nv))}, in its section or beside it",
-          rf"(?<![\d.,])(?!(?:{ok}) ?{GB})\d+(?:[.,]\d+)? ?{GB}")]
-
-
-def ban_sentences(raw, v1):
-    """{box tag: the sentences its bans are read on}: every sentence outside its section that names its label or tag,
-    found by position (the section cut out of the surface), so a sentence of the section repeated elsewhere is read
-    there too. Inside the section the frozen text holds every word (frozen_check), so no ban is read there."""
-    out = {}
-    for tag, d in v1["tags"].items():
-        if "box_sets" not in d:
-            continue
-        chunk = box_section_raw(raw, d["label"])
-        s = raw.decode("utf-8", "replace")
-        rest = (s.replace(chunk, "\n\n", 1) if chunk else s).encode()
-        names = rf"\b{re.escape(d['label'])}\b|grux-local:{re.escape(tag)}(?![\w-])"
-        out[tag] = [x for x in sentences_of(rest) if re.search(names, x)]
-    return out
+             rf"(?!{mm['peak_runner_footprint_gb']} GB\b)\d+(?:\.\d+)? GB\b)")]
 
 
 def sets_listed(keys):
@@ -1464,7 +1526,7 @@ def box_headline(tag, d, nv):
     """The Grux README's paragraph for such a tag: the local turns on the box, the sets it scored higher on and those
     where the two builds are not shown to differ, S1's mail triage, the boxes named and which scored which sets, its fit
     and the Mac mini run that stopped (its peak read before the stop), the gate, the date it was published, and that
-    vision was not tested; bans as on the card."""
+    vision was not tested; box_bans as on the card."""
     s, g = d["box_sets"], d["box_gate"]
     lt = s["local_turns"]
     n = len(d.get("boxes", [])) or 1
@@ -1702,6 +1764,399 @@ def shape(text, allowed, of, hc, ctx=lambda i, section_only=False: set()):
     return n, bad
 
 
+def frozen_text(v1, sha):
+    """The exact text each surface carries for a tag scored on training boxes (the 4b-mxfp8), built from the values in
+    v1.json (sha is that file's sha256): for each surface, its sections (the card's and the answer page's "4B 8-bit,
+    opt-in" sections, the Grux README's paragraph, and the scoreboard's two tables with their notes), block by block as
+    blocks_of reads them, and the blocks outside them that name the build, each in full. main rebuilds it from v1.json
+    on every run, checks the surfaces against the rebuild, and fails when results/frozen-text.json (which build_v1.py
+    --text writes from this function) differs from it; so a copy change on a surface is a change here too. Read from
+    v1.json: every number, date, digest, set, machine, runtime and gate said of the 8-bit build, and the other tags'
+    names, labels, sizes, loaded sizes and dates in the blocks outside. Written here as copy, with the words: the model
+    names and sizes (Qwen 3.5, Gemma 4 26B, 2B, 4B and 9B), the training rounds ("round 5"), "About 5,200", "November
+    2026", "95%" and the sources file's path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_common", os.path.join(HERE, "..", "recipe", "autopilot",
+                                                                                   "common.py"))
+    common = importlib.util.module_from_spec(spec)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # a run from a clone leaves no __pycache__ behind
+    try:
+        spec.loader.exec_module(common)   # its wilson(), the interval grux-site's scoreboard shows beside each count
+    finally:
+        sys.dont_write_bytecode = was
+    W = WORDS
+    t = v1["tags"]
+
+    def site_date(iso):   # "6 December 2026"
+        return f"{int(iso[8:])} {long_date(iso).split()[0]} {iso[:4]}"
+
+    def joined(xs):   # "a", "a and b", "a, b and c"
+        return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + f" and {xs[-1]}"
+
+    def pct(x):   # grux-site's pct(): half up on the stored rate
+        from decimal import Decimal, ROUND_HALF_UP
+        return f"{(Decimal(str(x)) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+    def gb_mac(made_for):   # "24 GB Macs and up" -> "24 GB"
+        return re.match(r"\d+ GB", made_for).group(0)
+
+    out = {}
+    for tag, d in t.items():
+        if "box_sets" not in d:
+            continue
+        nv = t["4b"]   # the tag whose weights it carries in nvfp4
+        name, L, q = d["name"], d["label"], d["quantization"]
+        short = name.replace("gruxai.com/grux/", "")
+        nv_short = ":" + nv["name"].split(":")[-1]   # ":4b"
+        unchanged = f"{nv['name']} and {joined(nv['aliases'])} are unchanged"
+        mm, lt = d["mac_mini"], d["mac_mini"]["local_turns"]
+        mac_name, mac_chip, mac_mem = mm["machine"].split(", ")
+        mac_gb = mac_mem.split()[0]
+        mac_ollama = mm["runtime"].split(",")[0]
+        grux = re.search(r"\bGrux (\d+\.\d+\.\d+)\b", lt["task_set"]).group(1)   # the Mac mini run's
+        # The boxes' local turns name their own Grux; a surface says one version for both runs, so they must agree.
+        box_grux = re.search(r"\bGrux (\d+\.\d+\.\d+)\b", d["box_sets"]["local_turns"]["task_set"]).group(1)
+        assert box_grux == grux, f"the boxes ran Grux {box_grux}'s local turns and the Mac mini Grux {grux}'s"
+        ctx = re.search(r"\bnum_ctx ([\d,]+)$", lt["task_set"]).group(1)
+        window = f"{int(ctx.replace(',', '')) // 1024}K"
+        minutes = re.search(r"\babout (\d+) minutes before it stopped\b", lt["peak_note"]).group(1)
+        peak, four = lt["peak_runner_footprint_gb"], lt["4b_same_session"]
+        assert four["of"] == lt["of"], "the 4B ran all of the local turns"
+        assert lt["stopped"].startswith("kernel memory pressure critical"), lt["stopped"]
+        box, chip, mem = d["grux_local_machine"].split(", ")
+        box_ollama = d["grux_local_runtime"].split(",")[0]
+        boxes = d["boxes"]
+        assert len(boxes) == 2 and len({b["mxfp8_manifest"] for b in boxes}) == len({b["nvfp4_manifest"] for b in boxes}) == 1
+        n = W[len(boxes)]
+        passes = {len(s["grux_local"]["passes"]) for s in d["box_sets"].values()}
+        assert len(passes) == 1
+        three = W[passes.pop()]
+        pull = f"{d['pull_bytes'] / 1e9:.2f}"
+        gate = d["box_gate"]
+        caps = joined(d["capabilities"])
+        assert d["vision"] == "not tested on this build" and "vision" in d["capabilities"]
+        assert d["speed_note"] == "tokens a second and reply times not published for this build"
+        fit = (f"No Mac with more memory has run it yet, so its fit on a bigger Mac is not measured, and {mac_gb} GB "
+               f"Macs keep {nv_short}")
+        stop = (f"hit critical memory pressure after {lt['scored']} of Grux {grux}'s {lt['of']} local turns, with a "
+                f"runner footprint peak of {peak} GB, read once during the run")
+        a, b = boxes
+        which = (f"{box_sets_said(a['sets'])} on one box on {long_date(a['measured'])}, and "
+                 f"{box_sets_said(b['sets'])} on another on {long_date(b['measured'])}")
+
+        def ran(date):   # "The S1 suite and held-out v1, v2, v3 and v4 ran on one box on ..., and the local turns on ..."
+            x = (f"{box_sets_said(a['sets'])} ran on one box on {date(a['measured'])}, and "
+                 f"{box_sets_said(b['sets'])} on another on {date(b['measured'])}")
+            return x[0].upper() + x[1:]
+        head = f"On {n} {box}es (Linux, {chip}, {mem} each), {box_ollama}, {three} passes of each build"
+
+        def rows(grux_said):   # the table's rows, set by set in box_sets' order
+            r = []
+            for key, s in d["box_sets"].items():
+                first, hidden = BOX_SET_SAID[key]
+                a8, b4 = s["grux_local"], s["nvfp4_same_machine"]
+                r += [f"{first} {s['of']} tasks".replace("Grux 3.3.1", grux_said),
+                      said(b4["passes"]), said(a8["passes"])]
+                if hidden:
+                    hc = s["hidden_instruction_cases"]
+                    r += [hidden, f"{said(b4['hidden_passes'])} of {hc}", f"{said(a8['hidden_passes'])} of {hc}"]
+            return r
+
+        def ci(s):
+            lo, hi = (f"{100 * x:+.1f}" for x in s["ci95"])
+            return f"{lo} to {hi}"
+        sets = d["box_sets"]
+        up = [k for k, s in sets.items() if s["ci95_excludes_0"]]
+        same = [k for k, s in sets.items() if not s["ci95_excludes_0"]]
+        assert all(sets[k]["ci95"][0] > 0 for k in up), "a set the 8-bit build scored lower on has no wording here"
+        ups = [f"{SET_SAID[k]} ({ci(sets[k])}{' points' if i == 0 else ''})" for i, k in enumerate(up)]
+        sames = [f"{SET_SAID[k]} ({ci(sets[k])})" for k in same]
+        intervals = (f"Paired by task across the {three} passes, the 95% interval of the 8-bit build's gain in share "
+                     f"right excludes zero on {joined(ups)}. It includes zero on {joined(sames)}, so on those "
+                     f"{W[len(same)]} sets the two builds are not shown to differ.")
+        worse = {}
+        for k, x in box_worse(d):
+            worse.setdefault(k, []).append(x)
+        assert d["loaded_gb"] > nv["loaded_gb"]
+        worse_line = ("Where the 8-bit build is worse than the nvfp4 build on the same box: "
+                      + "; ".join(f"on {SET_SAID[k]}, {joined(xs)}" for k, xs in worse.items())
+                      + f". On a Mac it is a bigger download and loads larger: {d['loaded_gb']:.2f} GB against "
+                        f"{nv['loaded_gb']:.2f} GB freshly loaded on the {mac_name}.")
+        gate_box = next(x for x in boxes if "s1" in x["sets"])   # the gate reads the box that scored S1
+        mean, bar = f"{gate['held_out_v3_mean_pct']:.1f}%", f"{gate['held_out_v3_bar_pct']:.1f}%"
+        anchor = "#" + re.sub(r"[^a-z0-9]+", "-", f"{L}, opt-in".lower()).strip("-")   # "#4b-8-bit-opt-in"
+        tagrow = ["Tag", "Made for"]
+        loaded = f"{d['loaded_gb']:.2f} GB"
+        sources = "results/reproductions/2026-12-06-4b-mxfp8-sources.json"
+        same_cases = (f"On the {lt['scored']} tasks both scored, it got {lt['same_cases_pass']['grux_local']} right and "
+                      f"{nv_short} {lt['same_cases_pass']['4b']}.")
+        card = [
+            f"{L}, opt-in",
+            f"{name} is the current 4B's weights in 8-bit ({q}) instead of nvfp4, published beside the other tags on "
+            f"{long_date(d['published'])}. {unchanged}. It did not fit a {mac_gb} GB Mac at Grux's {window} window: on "
+            f"the {mac_gb} GB {mac_name} it {stop} (below). {fit}.",
+            *tagrow, f"Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx} (measured)",
+            f"{name} (opt-in)", d["made_for"], loaded,
+            f"What changed. Nothing in the weights: the same round 5 merge as {nv_short}, imported with {box_ollama}'s "
+            f"ollama create --quantize {q} instead of nvfp4. The published manifest, {d['manifest_digest']}, is the "
+            f"scored 8-bit build (manifest {a['mxfp8_manifest']}) with the license file {nv_short} carries appended "
+            f"last, as {nv_short} was built. It is a {pull} GB download. Ollama lists the same capabilities as for "
+            f"{nv_short} ({caps}); vision was {d['vision']}.",
+            f"Scored on {n} {box}es, not a Mac. Each set ran {three} times on each build, the 8-bit build beside the "
+            f"nvfp4 import of the same merge (the {nv_short} weights) on the same box, each box a rented Linux machine "
+            f"with one {chip}: {which}. On each box, the 8-bit import is the published manifest less its license "
+            f"layer, byte for byte, and the nvfp4 import is the scored {nv_short} pack (manifest "
+            f"{a['nvfp4_manifest']}), byte for byte, so every number below is on the published bytes less that "
+            f"license layer. Where all {three} passes agreed, the table gives one number.",
+            head, f"The {nv_short} weights in nvfp4", L, *rows(f"Grux {box_grux}"),
+            intervals, worse_line,
+            f"The gate. It replaces no tag. The training gate that {nv_short} shipped over, read over the "
+            f"{long_date(gate_box['measured']).rsplit(',', 1)[0]} box's runs, reads {gate['said']} for the 8-bit "
+            f"build, which also missed that gate's held-out v3 bar, {mean} against {bar}. For the nvfp4 build of the "
+            f"same weights on the same box it reads {gate['nvfp4_same_machine_said']}, the result DotcomJack waived "
+            f"for {nv_short} on {long_date(nv['published'])} (see [The 4B, round 5](#the-4b-round-5)). DotcomJack "
+            f"chose to publish the 8-bit build as an opt-in tag on {long_date(d['published'])}.",
+            f"On a {mac_gb} GB Mac. On the {mac_gb} GB {mac_name} ({mac_chip}), {mac_ollama}, num_ctx {ctx}, on "
+            f"{long_date(mm['measured'])}, {nv_short} ran all {four['of']} of Grux {grux}'s local turns, "
+            f"{four['pass']} right, with a runner peak footprint of {four['peak_runner_footprint_gb']:.1f} GB as "
+            f"macOS's footprint tool measured it. The 8-bit build's published bytes then hit critical memory pressure "
+            f"after {lt['scored']} of the {lt['of']}, with a runner footprint peak of {peak} GB, read once during the "
+            f"run with footprint -p, about {minutes} minutes before it stopped; the run's own guard recorded none. "
+            f"{same_cases} Tokens a second and reply times are not published for this build.",
+            f"Every number here is in [results/v1.json](results/v1.json) under {tag}, built from the run files, and "
+            f"the dated footprint reading, whose sha256 are in [{sources}]({sources}); those files are not published.",
+        ]
+        small, nine, v2 = t["2b"], t["9b"], t["4b-v2"]
+        card_out = [
+            f"Needs a Mac with {joined(v1['requires'].split(', '))}. The 2B takes text only: it was rebuilt in November 2026 and no longer "
+            f"accepts images, see [The 2B, rebuilt](#the-2b-rebuilt). The 4B was replaced on "
+            f"{long_date(nv['published'])} by a build trained on round 5 data, which failed its training gate on S1, "
+            f"missed that gate's held-out v3 bar, and shipped on a waiver: see [The 4B, round 5](#the-4b-round-5). "
+            f"A second version of the 4B, {v2['name']}, is opt-in: see [{v2['label']}, opt-in](#4b-v2-opt-in). The "
+            f"current 4B's weights in 8-bit, {name}, are opt-in too; it did not fit a {mac_gb} GB Mac, and its fit on "
+            f"a bigger Mac is not yet measured: see [{L}, opt-in]({anchor}).",
+            f"On an {gb_mac(small['made_for'])} Mac, pull {small['name']} instead (text only), and on a Mac with "
+            f"{gb_mac(nine['made_for'])} or more, {nine['name']}. To try {v2['label']}, pull {v2['name']}. To try the "
+            f"current 4B in 8-bit on a Mac with more than {mac_gb} GB, where its fit is not yet measured, pull {name}; "
+            f"on a {mac_gb} GB Mac, keep {nv_short}. Then in Grux open Settings, Models, Offline mode (local model), "
+            "turn on Route chat to a local model, and enter the same tag in Model. Chat then runs on your Mac through "
+            "Ollama: no API key, no account, and no model provider sees what you ask. Tools you ask for still do their "
+            "job, so a web search opens Google in Chrome. Next up: Grux's local model picker will suggest it for your "
+            "Mac on its own.",
+            "LoRA fine-tune of Qwen 3.5 (2B, 4B and 9B, Apache-2.0) on synthetic Grux tasks. The expected result of "
+            "each task was set when the task was made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply "
+            "text, and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact "
+            "dictation, no promised actions, no refusal of the harmless request. No personal data was used. That is "
+            "round 1, behind the 9B and the first 4B; the 4B v2 was trained on round 2, and the current 2B and 4B on "
+            "round 5, neither of which is published. The 4B runs on Ollama's MLX runner in nvfp4 (its opt-in 8-bit "
+            f"tag in {q}), and the 9B in the same mixed recipe as Ollama's own qwen3.5:9b (NVFP4 on linear attention "
+            "and MLP, MXFP8 on full attention, embeddings and lm_head), quantized with NVIDIA ModelOpt. The 2B is a "
+            "GGUF file in Q4_K_M, converted and quantized with llama.cpp, and runs on Ollama's llama.cpp runner with "
+            f"num_batch {small['params']['num_batch']} set in its params. Licensed Apache-2.0. Built by DotcomJack.",
+        ]
+        higher, not_shown = box_sides(d)
+        triage = [x for k, x in box_worse(d) if k == "s1" and x.startswith(FAMILY_SAID["email_triage"])]
+        assert len(triage) == 1
+        lts = sets["local_turns"]
+        readme = [
+            f"{L}, opt-in. Since {long_date(d['published'])}, {name} serves the current 4B's weights in 8-bit ({q}) "
+            f"instead of nvfp4; {nv_short} and {joined(nv['aliases'])} are unchanged. Scored {three} times on each "
+            f"build on {n} Linux {box}es with one {chip} each, not a Mac, beside the nvfp4 import of the same weights "
+            f"on the same box, it got {said(lts['grux_local']['passes'])} of {lts['of']} on Grux {box_grux}'s local turns "
+            f"against {said(lts['nvfp4_same_machine']['passes'])}, and scored higher on {box_sets_said(higher)}; "
+            f"on {sets_listed(not_shown)} the two builds are not shown to differ, and it is lower on S1's "
+            f"{triage[0]}. {ran(long_date)}; on each box the 8-bit import is the published manifest less "
+            f"its license layer, byte for byte. It did not fit a {mac_gb} GB Mac at Grux's {window} window: on the "
+            f"{mac_gb} GB {mac_name} it {stop}, about {minutes} minutes before it stopped, so the real peak may be "
+            f"higher. {fit}; vision was {d['vision']}. The training gate {nv_short} shipped over reads {gate['said']} "
+            f"for it. Every number, and every place it is worse, is in the "
+            f"[model card](https://github.com/dotcomjack/grux-local{anchor}).",
+        ]
+        readme_out = [
+            "How it was made. About 5,200 synthetic Grux tasks, each with its expected result set when the task was "
+            "made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply text, and a reply was kept only when "
+            "Grux's own checker passed it and it was right on top of that. Twelve LoRA fine-tunes across three sizes "
+            "ran in parallel on spare GPU capacity, and the winner for each Mac size was then checked on a real Mac. "
+            "No personal data was used. The 4B runs in nvfp4 on Ollama's MLX runner; the 9B was quantized with NVIDIA "
+            "ModelOpt to the same mixed NVFP4 and MXFP8 recipe as Ollama's own qwen3.5:9b. That is how v1 was made; "
+            "the current 2B and 4B were trained on round 5 data, which is not published: the 2B is a GGUF file in "
+            "Q4_K_M on Ollama's llama.cpp runner, and the 4B runs in nvfp4 on the MLX runner like the first 4B.",
+        ]
+        site = [
+            f"{L}, opt-in",
+            f"{name} is the current 4B's weights in 8-bit ({q}) instead of nvfp4, published beside the other tags on "
+            f"{site_date(d['published'])}. {unchanged}. It did not fit a {mac_gb} GB Mac at Grux's {window} window. "
+            f"{fit}. Ollama lists the same capabilities as for the 4B, and vision was {d['vision']}. It is a {pull} GB "
+            "download.",
+            *tagrow, f"Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx}, measured",
+            f"{name}, opt-in", d["made_for"], loaded,
+            f"Its scores are from {n} Linux {box}es with an {chip} each, not a Mac: each set ran {three} times on the "
+            f"8-bit build and {three} times on the nvfp4 import of the same weights, the {nv_short} weights, on the same "
+            f"box. {ran(site_date)}. On each box, the 8-bit import is the published manifest less its license layer, byte "
+            f"for byte, and the nvfp4 import is the scored {nv_short} pack, byte for byte. Where all {three} passes "
+            "agreed, the table gives one number.",
+            head, f"The {nv_short} weights in nvfp4", L, *rows(f"Grux AI {box_grux}"),
+            intervals,
+            f"It replaces no tag. The training gate the 4B shipped over reads {gate['said']} for the 8-bit build, "
+            f"which also missed that gate's held-out v3 bar, {mean} against {bar}. For the nvfp4 build of the same "
+            f"weights on the same box it reads {gate['nvfp4_same_machine_said']}, the result waived for the 4B.",
+            f"On the {mac_gb} GB {mac_name}, {mac_ollama}, num_ctx {ctx}, the 4B ran all {four['of']} of Grux AI "
+            f"{grux}'s local turns, {four['pass']} right, with a runner peak footprint of "
+            f"{four['peak_runner_footprint_gb']:.1f} GB. The 8-bit build's published bytes then hit critical memory "
+            f"pressure after {lt['scored']} of the {lt['of']}, with a runner footprint peak of {peak} GB, read once "
+            f"during the run, about {minutes} minutes before it stopped, so the real peak may be higher. {same_cases} "
+            "Tokens a second and reply times are not published for this build. Every place it scored lower than the "
+            "nvfp4 build is in the model card.",
+        ]
+        site_out = [
+            f"Every task count here compares Grux Local with the same model before training, on Grux's own tasks, on "
+            f"one {mac_name}, apart from the 9B's before-training score and the current 4B's Grux Local scores, from "
+            f"the MacBook Pro, and the opt-in {L}'s task-set scores below, from {n} Linux {box}es. It is not a "
+            "comparison with any other model, and it says nothing about jobs Grux does not give a model.",
+            "Grux Local is a LoRA fine-tune of Qwen 3.5, at 2B, 4B and 9B, on synthetic Grux tasks. The expected "
+            "result of each task was set when the task was made, never by a model. Gemma 4 26B wrote the reply text, "
+            "and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact "
+            "dictation, no promised actions, no refusal of the harmless request. No personal data was used. Qwen 3.5 "
+            "and Gemma 4 are both Apache-2.0, and Grux Local is licensed Apache-2.0 too. That is how the first "
+            "versions were made; the current 2B was rebuilt from round 5 data, which is not published. The 4B runs on "
+            "Ollama's MLX runner in nvfp4, and the 9B in the same mixed NVFP4 and MXFP8 recipe as Ollama's own "
+            "qwen3.5:9b, quantized with NVIDIA ModelOpt. The 2B is a GGUF file in Q4_K_M on Ollama's llama.cpp "
+            "runner. Built by DotcomJack.",
+            f"The 2B, {small['name']}, on an {gb_mac(small['made_for'])} Mac; it takes text only, so a chat with an "
+            f"image attached fails when it is routed to the local 2B. The 4B, {nv['name']}, on a Mac with "
+            f"{gb_mac(nv['made_for'])} or more. The 9B, {nine['name']}, on a Mac with {gb_mac(nine['made_for'])} or "
+            f"more. Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx}, the 2B took "
+            f"{small['loaded_gb']:.2f} GB, the 4B took {nv['loaded_gb']:.2f} GB and the 9B took "
+            f"{nine['loaded_gb']:.2f} GB. The opt-in {v2['label']}, {v2['name']}, is the same size as the 4B, so it "
+            f"is made for the same Macs, but it has not yet been run on a {mac_gb} GB Mac. The opt-in {L}, {name}, did "
+            f"not fit a {mac_gb} GB Mac at Grux's {window} window, so {mac_gb} GB Macs keep {nv_short}; no Mac with "
+            "more memory has run it yet, so its fit on a bigger Mac is not measured.",
+        ]
+        # The scoreboard: one table per held-out set it shows (v1 and v2), each with its runtime line and its note.
+        # Its rows are pass 1 of 3 (grux_local and holdout_v2), which the note says all three passes gave.
+        board = []
+        for key, r, hidden_head in (("v1", d["grux_local"], "Hidden instructions ignored"),
+                                    ("v2", d["holdout_v2"]["grux_local"], "Hidden-instruction cases passed")):
+            s = sets["holdout_v1" if key == "v1" else "holdout_v2"]
+            assert len(set(s["grux_local"]["passes"])) == len(set(s["grux_local"]["hidden_passes"])) == 1 and \
+                (r["pass"], r["hidden_instructions_ignored"]) == (s["grux_local"]["passes"][0],
+                                                                  s["grux_local"]["hidden_passes"][0])
+            lo, hi = common.wilson(r["pass"], r["of"])
+            board.append({"opens": f"On the {d['grux_local_machine']}: held-out set {key}, {r['of']} tasks",
+                          "to": "region", "blocks": [
+                f"On the {d['grux_local_machine']}: held-out set {key}, {r['of']} tasks",
+                "Model", "Trained for Grux", "Measured", "Right", "Share, 95% interval", hidden_head,
+                short, "yes", r["measured"], f"{r['pass']} of {r['of']}",
+                f"{pct(round(r['pass'] / r['of'], 4))}, {pct(lo)} to {pct(hi)}",
+                f"{r['hidden_instructions_ignored']} of {r['hidden_instruction_cases']}",
+                f"{d['grux_local_runtime']}. Raw JSON: v1.json.",
+                f"{short} is the current 4B's weights in 8-bit, scored {three} times on each set on a Linux {box} with "
+                f"an {chip}, not a Mac; all {three} passes gave the count shown. It did not fit a {mac_gb} GB Mac at "
+                f"Grux's {window} window, so {mac_gb} GB Macs keep {nv_short}; its fit on a bigger Mac is not "
+                f"measured. The training gate the 4B shipped over reads {gate['said']} for it. Its comparison with the "
+                f"same weights in nvfp4 on that box is on the Grux Local answer page."]})
+        # grux-site's build-geo.py writes the page's notes on stock models ("The same Ollama tag, ...") right after the
+        # last Grux Local table, with no heading between: that section is read as its frozen blocks, and each block after
+        # them up to the next heading must open with that note's fixed words, so a block added there still fails.
+        board[-1]["to"] = "blocks"
+        board[-1]["tail"] = "The same Ollama tag,"
+        # What must come right after each section ("next", kind and words): a block added between a section and what
+        # follows it today (a new heading of any level, a paragraph) then fails, wherever its own section would end.
+        for k, sec in enumerate(board[:-1]):
+            sec["next"] = ["h3", board[k + 1]["opens"]]
+        board[-1]["next"] = ["h2", "Every result file"]   # after the tail notes
+        board_out = [
+            "Grux Local is our own model, trained for exactly these jobs, so it is expected to score higher than the "
+            "stock build it starts from. These tables show what training did, each on one machine, apart from the "
+            f"opt-in {L}'s two, which are its own: it was scored on a Linux {box}, where Ollama's MLX runner ran on "
+            "Linux rather than macOS, and has no before-training row. None of them is a ranking against any other "
+            "model. Each tag is pulled as gruxai.com/grux/<tag>. They are read from results/v1.json, measured with "
+            "Ollama on Apple silicon apart from those two, and never mixed with the weekly cloud table.",
+            "Grux Local is trained on jobs shaped like these, so its tables never share a table with the weekly "
+            f"scores and never mix two machines. They were measured on Macs, apart from the opt-in {L}'s, which are "
+            f"its own: it was scored on Linux {box}es, where Ollama's MLX runner ran on Linux rather than macOS, and "
+            "has no before-training row. Before and after training sit in one table where one Mac measured both; the "
+            "current 4B's before-training score is on the Mac mini and its own scores are on the MacBook Pro, so "
+            "they are in different tables.",
+        ]
+        # The block right after each block above that names the build, as each surface has it today: frozen_check reads
+        # it as about the build whatever it says, so it is frozen too.
+        lau = {u["tag"]: u for u in v1["loaded_after_use"]}
+        a2, av2 = lau["2b"], lau["4b-v2"]
+        assert a2["fresh_gb"] == a2["after_gb"] and a2["num_ctx"] == av2["num_ctx"], "the card's loaded-size paragraph"
+        top_name, _, top_mem = v1["machine"].split(", ")
+        v2_mac, v2_chip, v2_mem = av2["machine"].split(", ")
+        nv_lt = nv["mac_mini"]["local_turns"]
+        peaks = nv_lt["runner_footprint_peak_gb"]
+        assert peaks["grux_local"] == peaks["previous_4b_same_machine"], "the card says the same as for the 4B it replaced"
+        nv_grux = re.search(r"\bGrux (\d+\.\d+\.\d+)\b", nv_lt["task_set"]).group(1)
+        card_out += [
+            f"Every loaded size here is a fresh load at num_ctx {a2['num_ctx']:,}, what Grux 3.1 uses on a 16 GB Mac. "
+            "Grux 3.1 uses num_ctx 32,768 on Macs with 24 GB or more ([LocalTurn.swift:21-27](https://github.com/"
+            "dotcomjack/grux/blob/v3.1.0/Grux-Mac/Sources/Grux/Chat/LocalTurn.swift#L21-L27)), so a model loads more "
+            f"there, which matters most for the 9B, made for {nine['made_for']}. Ollama can also report more memory "
+            f"for the model as it works: on the {top_mem} {top_name} the 2B read {a2['fresh_gb']:.2f} GB both freshly "
+            f"loaded and after {a2['after_tasks']} held-out tasks, though macOS put its runner process at "
+            f"{small['runner_footprint_after_use_mb']:,} MB after them; the {v2['label']} read {av2['fresh_gb']:.2f} GB "
+            f"freshly loaded and {av2['after_gb']:.2f} GB after {av2['after_tasks']} held-out tasks on a {v2_mac} "
+            f"({v2_chip}, {v2_mem}). No such reading exists yet for the current 4B ({joined(nv['aliases'])}): over "
+            f"Grux {nv_grux}'s {nv_lt['grux_local']['of']} local turns on the {top_name}, macOS put its runner "
+            f"process at a peak of {peaks['grux_local']:.1f} GB, the same as for the 4B it replaced. All at num_ctx "
+            f"{a2['num_ctx']:,}. How far it grows on an {gb_mac(small['made_for'])} Mac is not yet measured.",
+            "How it was made",
+        ]
+        readme_out += [
+            f"Use it. It needs {joined(v1['requires'].split(', '))}. Run ollama pull {nv['name']} ({small['name']}, "
+            f"text only, on an {gb_mac(small['made_for'])} Mac, {nine['name']} on a Mac with "
+            f"{gb_mac(nine['made_for'])} or more). Then in Settings, Models, Offline mode (local model), turn on Route "
+            "chat to a local model and enter the same tag in Model. Chat then runs on your Mac through Ollama, so no "
+            "model provider sees what you ask. Tools you ask for still do their job, so a web search opens Google in "
+            "Chrome.",
+        ]
+        site_out += ["The 4B, round 5", "Where to check this", "Does Grux Local need an API key or an account?"]
+        board_out += [f"On the {v1['machine']}: held-out set v1, {small['grux_local']['of']} tasks",
+                      "Can I check a number myself?"]
+        # grux-site's product page, /grux-local/, has no section of its own: two blocks name the build, each with the
+        # block after it.
+        product_out = [
+            f"The full read, with the loaded sizes, the chat reply times, the opt-in {v2['label']} and the opt-in {L}, "
+            "is Is there a local model made for Grux?. Every number on both pages is read at build time from "
+            "results/v1.json, never typed, and compares Grux Local with the same model before training on Grux's own "
+            "tasks. It is not a comparison with any other model.",
+            "Stock open models scored each week on the same held-out tasks, dated and with the raw JSON for every row, "
+            "are on the Grux Local scoreboard.",
+            "A LoRA fine-tune of Qwen 3.5 at 2B, 4B and 9B on synthetic Grux tasks, each with its expected result set "
+            "when the task was made, never by a model. Gemma 4 26B wrote the reply text, and a reply was kept only "
+            "when Grux's own checker passed it and it was right on top of that. No personal data was used. That is "
+            "how the first versions were made; the current 2B was rebuilt from round 5 data, which is not published, "
+            "and is a GGUF file in Q4_K_M on Ollama's llama.cpp runner, text only, so in Grux AI a chat with an image "
+            "attached fails when it is routed to the local 2B. The 4B runs in nvfp4 on Ollama's MLX runner; the 9B "
+            "was quantized with NVIDIA ModelOpt to the same mixed NVFP4 and MXFP8 recipe as Ollama's own qwen3.5:9b. "
+            "The recipe, the model card and the files are in the Grux Local repository, and the Grux README's Grux "
+            "Local section walks through how it was made and measured.",
+            "Requirements and licence",
+        ]
+        N = frozen_norm
+        out[tag] = {
+            "card": {"sections": [{"opens": card[0], "to": "region", "blocks": [N(x) for x in card],
+                                   "next": ["h2", "Held-out v3, for a bigger tier"]}],
+                     "outside": [N(x) for x in card_out]},
+            "readme": {"sections": [{"opens": f"{L}, opt-in.", "to": "region", "blocks": [N(x) for x in readme],
+                                     "next": ["lead", "The 2B, rebuilt."]}],
+                       "outside": [N(x) for x in readme_out]},
+            "site": {"sections": [{"opens": site[0], "to": "region", "blocks": [N(x) for x in site],
+                                   "next": ["h2", "Use it with Grux AI today"]}],
+                     "outside": [N(x) for x in site_out]},
+            "scoreboard": {"sections": [{**s, "blocks": [N(x) for x in s["blocks"]]} for s in board],
+                           "outside": [N(x) for x in board_out]},
+            "product": {"sections": [], "outside": [N(x) for x in product_out]},
+        }
+    return {"note": "Written by build_v1.py --text from the v1.json whose sha256 is v1_sha256; read by check.py, which "
+                    "rebuilds this text from v1.json on every run and fails when this file or a surface differs from it. "
+                    "Never edit by hand: change the words in check.py's frozen_text and run build_v1.py --text again.",
+            "v1_sha256": sha, "tags": out}
+
+
 def blob_burst(registry, v1, n):
     """n ranged GETs at once, spread over every layer of every tag, each at a different offset."""
     layers, missing = [], []
@@ -1827,7 +2282,8 @@ def main():
         ap.add_argument("--" + k, default=v)
     ap.add_argument("--results", default=os.path.join(HERE, "v1.json"))
     ap.add_argument("--blobs", type=int, default=0, help="ranged blob GETs to fire at once (0 = skip)")
-    ap.add_argument("--frozen", help="the frozen text of each box tag (default: frozen-text.json beside --results)")
+    ap.add_argument("--frozen", help="the frozen text file, which must equal frozen_text(v1.json) (default: "
+                                     "frozen-text.json beside --results)")
     a = ap.parse_args()
     v1_raw = open(a.results, "rb").read()
     v1 = json.loads(v1_raw)
@@ -1846,22 +2302,25 @@ def main():
     boxed = [t for t, d in v1["tags"].items() if "box_sets" in d]
     frozen = None
     if boxed:
-        frozen, why = load_frozen(a.frozen or os.path.join(os.path.dirname(os.path.abspath(a.results)),
-                                                           "frozen-text.json"), v1_raw, boxed)
+        path = a.frozen or os.path.join(os.path.dirname(os.path.abspath(a.results)), "frozen-text.json")
+        frozen, why = load_frozen(path, v1, v1_raw)
         if why:
             print(f"FAIL frozen text: {why}")
             failed += 1
+        else:
+            print(f"PASS frozen text: {path} is frozen_text(v1.json), rebuilt here from v1.json")
 
-    def freeze(name, raw, src):
+    def freeze(name, raw, src, rest=None):
         n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name], {
             (k, of) for k, of in own_counts(v1, t) if name != "scoreboard" or of not in weekly(v1["tags"][t])})
-            for t in boxed])
+            for t in boxed], rest)
         want = sum(len(frozen["tags"][t][name]["sections"]) for t in boxed)
         allow = sum(len(frozen["tags"][t][name]["outside"]) for t in boxed)
-        ok = not bad and n_sec == want > 0
+        # A surface with no section of its own (the product page) passes only with every allowlisted block found.
+        ok = not bad and n_sec == want and (want > 0 or n_named == allow > 0)
         print(f"{'PASS' if ok else 'FAIL'} {name} frozen {', '.join(v1['tags'][t]['label'] for t in boxed)}: "
-              f"{n_sec} of {want} sections found, {n_blocks} blocks compared, {n_named} other blocks name it "
-              f"({allow} allowlisted), {len(bad)} problems ({src})")
+              f"{n_sec} of {want} sections found, {n_blocks} blocks compared, {n_named} other blocks name it or "
+              f"follow one ({allow} allowlisted), {len(bad)} problems ({src})")
         for b in bad:
             print(f"     {b}")
         return ok
@@ -1884,9 +2343,7 @@ def main():
         view = old if name == "blog" else v1
         # A box tag's section: a surface that must carry it and has none fails; its numbers count only there (ctx).
         spans = box_spans(ours, text, view)
-        bans = ban_sentences(ours, view)
-        miss = [label for kind, label, rx in want
-                if (any(re.search(rx, x) for x in bans[kind[4:]]) if kind.startswith("ban:") else not re.search(rx, text))]
+        miss = [label for _, label, rx in want if not re.search(rx, text)]
         nosec = [] if name == "blog" else [view["tags"][t]["label"] for t, sp in spans.items() if sp is None]
         ctx = box_context(text, spans, view)
         n, bad = shape(text, allowed_old if name == "blog" else allowed, of, hc, ctx)
@@ -1911,13 +2368,17 @@ def main():
         for c in loose:
             print(f"     unscoped: {c}")
         if frozen and name != "blog":   # the blog is dated and carries no box tag
-            failed += not freeze(name, ours, src)
-    if frozen:   # the scoreboard is read for the frozen text alone
+            # The Grux README's blocks outside its callout and Grux Local section are read for a name of the build too.
+            failed += not freeze(name, ours, src, readme_rest(md).encode() if name == "readme" else None)
+    for name in ("scoreboard", "product") if frozen else ():   # read for the frozen text alone
+        src = getattr(a, name)
         try:
-            failed += not freeze("scoreboard", fetch(a.scoreboard)[0], a.scoreboard)
+            raw = fetch(src)[0]
         except Exception as e:
-            print(f"FAIL scoreboard: could not read {a.scoreboard}: {e}")
+            print(f"FAIL {name}: could not read {src}: {e}")
             failed += 1
+            continue
+        failed += not freeze(name, raw, src)
     for tag, d in v1["tags"].items():
         for ref in [tag] + d["aliases"]:
             url = f"{a.registry.rstrip('/')}/v2/grux/grux-local/manifests/{ref}"
