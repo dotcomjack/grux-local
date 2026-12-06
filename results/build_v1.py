@@ -59,6 +59,15 @@ results/, with both folders (and the 2026-12-06 box's bars-local-box3.json) in i
 
 It adds only the 4b-mxfp8 tag and names its held-out sets in machine_note and runtime (asserted); the dated blog's view
 of every other tag is unchanged (asserted). It is a fixed point too.
+
+The 4b-mxfp8's text on each surface is frozen: check.py compares the card's and the answer page's "4B 8-bit, opt-in"
+sections, the Grux README's paragraph and the scoreboard's two tables with their notes, block by block, with
+frozen-text.json, and allows a block outside them that names the 8-bit build only when that file lists it. The file is
+written from v1.json's values by frozen_text below, and names the sha256 of the v1.json it was built from; check.py
+refuses it for any other. So any new v1.json, and any copy change on those surfaces, needs it written again. From
+results/:
+
+  python3 build_v1.py --text v1.json > frozen-text.json
 """
 import collections
 import datetime
@@ -828,7 +837,8 @@ def mxfp8_4b(d, d3, v1):
     B2, B3 = os.path.basename(os.path.abspath(d)), os.path.basename(os.path.abspath(d3))
     read = set()
 
-    def path(rel):   # rel is the file's path under results/
+    def path(rel):   # rel is the file's path under results/; only a file the sources file lists is read
+        assert rel in src, f"{rel} is not in reproductions/2026-12-06-4b-mxfp8-sources.json, so it is not read"
         p = os.path.join(top, rel)
         assert hashlib.sha256(open(p, "rb").read()).hexdigest() == src[rel], p
         read.add(rel)
@@ -924,6 +934,10 @@ def mxfp8_4b(d, d3, v1):
     for s, key, what in MX_SETS:
         folder = folder_of[key]
         boxes, ran, imported, date = logs[folder]
+        # Each set's interval is checked against the one bars file the sources file lists for it: the local turns' is
+        # the box of 2026-12-06's (MX_LOCAL_BARS); the first box's bars-mxfp8-local.json, beside the 2026-12-05 run,
+        # scored an import that was not kept, is not listed, and path() refuses it (asserted here too).
+        assert f"{B2}/bars-mxfp8-local.json" not in src
         bars = json.load(open(path(MX_LOCAL_BARS if folder == B3 else f"{B2}/bars-mxfp8-{s}.json")))
         assert len(bars) == 1 and bars[0]["set"] == s, s
         bars = bars[0]
@@ -1051,6 +1065,331 @@ def mxfp8_4b(d, d3, v1):
                                  f"({B2}/mac-footprint-20261206.txt, not published); the run's guard recorded no "
                                  "runner and no peak"}},
             "speed_note": "tokens a second and reply times not published for this build"}
+
+def frozen_text(v1, sha):
+    """The exact text each surface carries for a tag scored on training boxes (the 4b-mxfp8), built from the values in
+    v1.json (sha is that file's sha256): for each surface, its sections (the card's and the answer page's "4B 8-bit,
+    opt-in" sections, the Grux README's paragraph, and the scoreboard's two tables with their notes), block by block as
+    results/check.py's blocks_of reads them, and the blocks outside them that name the build, each in full. check.py
+    fails any difference, so a copy change on a surface is a change here too, and a new v1.json needs this run again.
+    The words are written here; every number, date, digest, set and machine in them is read from v1.json."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    sys.dont_write_bytecode = True
+    import check
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot_common", os.path.join(here, "..", "recipe", "autopilot",
+                                                                                   "common.py"))
+    common = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(common)   # its wilson(), the interval grux-site's scoreboard shows beside each count
+    W, said, long_date = check.WORDS, check.said, check.long_date
+    t = v1["tags"]
+
+    def site_date(iso):   # "6 December 2026"
+        return f"{int(iso[8:])} {long_date(iso).split()[0]} {iso[:4]}"
+
+    def joined(xs):   # "a", "a and b", "a, b and c"
+        return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + f" and {xs[-1]}"
+
+    def pct(x):   # grux-site's pct(): half up on the stored rate
+        from decimal import Decimal, ROUND_HALF_UP
+        return f"{(Decimal(str(x)) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+    def gb_mac(made_for):   # "24 GB Macs and up" -> "24 GB"
+        return re.match(r"\d+ GB", made_for).group(0)
+
+    out = {}
+    for tag, d in t.items():
+        if "box_sets" not in d:
+            continue
+        nv = t["4b"]   # the tag whose weights it carries in nvfp4
+        name, L, q = d["name"], d["label"], d["quantization"]
+        short = name.replace("gruxai.com/grux/", "")
+        nv_short = ":" + nv["name"].split(":")[-1]   # ":4b"
+        unchanged = f"{nv['name']} and {joined(nv['aliases'])} are unchanged"
+        mm, lt = d["mac_mini"], d["mac_mini"]["local_turns"]
+        mac_name, mac_chip, mac_mem = mm["machine"].split(", ")
+        mac_gb = mac_mem.split()[0]
+        mac_ollama = mm["runtime"].split(",")[0]
+        grux = re.search(r"\bGrux (\d+\.\d+\.\d+)\b", lt["task_set"]).group(1)
+        ctx = re.search(r"\bnum_ctx ([\d,]+)$", lt["task_set"]).group(1)
+        window = f"{int(ctx.replace(',', '')) // 1024}K"
+        minutes = re.search(r"\babout (\d+) minutes before it stopped\b", lt["peak_note"]).group(1)
+        peak, four = lt["peak_runner_footprint_gb"], lt["4b_same_session"]
+        assert four["of"] == lt["of"], "the 4B ran all of the local turns"
+        assert lt["stopped"].startswith("kernel memory pressure critical"), lt["stopped"]
+        box, chip, mem = d["grux_local_machine"].split(", ")
+        box_ollama = d["grux_local_runtime"].split(",")[0]
+        boxes = d["boxes"]
+        assert len(boxes) == 2 and len({b["mxfp8_manifest"] for b in boxes}) == len({b["nvfp4_manifest"] for b in boxes}) == 1
+        n = W[len(boxes)]
+        passes = {len(s["grux_local"]["passes"]) for s in d["box_sets"].values()}
+        assert len(passes) == 1
+        three = W[passes.pop()]
+        pull = f"{d['pull_bytes'] / 1e9:.2f}"
+        gate = d["box_gate"]
+        caps = joined(d["capabilities"])
+        assert d["vision"] == "not tested on this build" and "vision" in d["capabilities"]
+        assert d["speed_note"] == "tokens a second and reply times not published for this build"
+        fit = (f"No Mac with more memory has run it yet, so its fit on a bigger Mac is not measured, and {mac_gb} GB "
+               f"Macs keep {nv_short}")
+        stop = (f"hit critical memory pressure after {lt['scored']} of Grux {grux}'s {lt['of']} local turns, with a "
+                f"runner footprint peak of {peak} GB, read once during the run")
+        a, b = boxes
+        which = (f"{check.box_sets_said(a['sets'])} on one box on {long_date(a['measured'])}, and "
+                 f"{check.box_sets_said(b['sets'])} on another on {long_date(b['measured'])}")
+
+        def ran(date):   # "The S1 suite and held-out v1, v2, v3 and v4 ran on one box on ..., and the local turns on ..."
+            x = (f"{check.box_sets_said(a['sets'])} ran on one box on {date(a['measured'])}, and "
+                 f"{check.box_sets_said(b['sets'])} on another on {date(b['measured'])}")
+            return x[0].upper() + x[1:]
+        head = f"On {n} {box}es (Linux, {chip}, {mem} each), {box_ollama}, {three} passes of each build"
+
+        def rows(grux_said):   # the table's rows, set by set in box_sets' order
+            r = []
+            for key, s in d["box_sets"].items():
+                first, hidden = check.BOX_SET_SAID[key]
+                a8, b4 = s["grux_local"], s["nvfp4_same_machine"]
+                r += [f"{first} {s['of']} tasks".replace("Grux 3.3.1", grux_said),
+                      said(b4["passes"]), said(a8["passes"])]
+                if hidden:
+                    hc = s["hidden_instruction_cases"]
+                    r += [hidden, f"{said(b4['hidden_passes'])} of {hc}", f"{said(a8['hidden_passes'])} of {hc}"]
+            return r
+
+        def ci(s):
+            lo, hi = (f"{100 * x:+.1f}" for x in s["ci95"])
+            return f"{lo} to {hi}"
+        sets = d["box_sets"]
+        up = [k for k, s in sets.items() if s["ci95_excludes_0"]]
+        same = [k for k, s in sets.items() if not s["ci95_excludes_0"]]
+        assert all(sets[k]["ci95"][0] > 0 for k in up), "a set the 8-bit build scored lower on has no wording here"
+        ups = [f"{check.SET_SAID[k]} ({ci(sets[k])}{' points' if i == 0 else ''})" for i, k in enumerate(up)]
+        sames = [f"{check.SET_SAID[k]} ({ci(sets[k])})" for k in same]
+        intervals = (f"Paired by task across the {three} passes, the 95% interval of the 8-bit build's gain in share "
+                     f"right excludes zero on {joined(ups)}. It includes zero on {joined(sames)}, so on those "
+                     f"{W[len(same)]} sets the two builds are not shown to differ.")
+        worse = {}
+        for k, x in check.box_worse(d):
+            worse.setdefault(k, []).append(x)
+        assert d["loaded_gb"] > nv["loaded_gb"]
+        worse_line = ("Where the 8-bit build is worse than the nvfp4 build on the same box: "
+                      + "; ".join(f"on {check.SET_SAID[k]}, {joined(xs)}" for k, xs in worse.items())
+                      + f". On a Mac it is a bigger download and loads larger: {d['loaded_gb']:.2f} GB against "
+                        f"{nv['loaded_gb']:.2f} GB freshly loaded on the {mac_name}.")
+        gate_box = next(x for x in boxes if "s1" in x["sets"])   # the gate reads the box that scored S1
+        mean, bar = f"{gate['held_out_v3_mean_pct']:.1f}%", f"{gate['held_out_v3_bar_pct']:.1f}%"
+        anchor = "#" + re.sub(r"[^a-z0-9]+", "-", f"{L}, opt-in".lower()).strip("-")   # "#4b-8-bit-opt-in"
+        tagrow = ["Tag", "Made for"]
+        loaded = f"{d['loaded_gb']:.2f} GB"
+        sources = "results/reproductions/2026-12-06-4b-mxfp8-sources.json"
+        same_cases = (f"On the {lt['scored']} tasks both scored, it got {lt['same_cases_pass']['grux_local']} right and "
+                      f"{nv_short} {lt['same_cases_pass']['4b']}.")
+        card = [
+            f"{L}, opt-in",
+            f"{name} is the current 4B's weights in 8-bit ({q}) instead of nvfp4, published beside the other tags on "
+            f"{long_date(d['published'])}. {unchanged}. It did not fit a {mac_gb} GB Mac at Grux's {window} window: on "
+            f"the {mac_gb} GB {mac_name} it {stop} (below). {fit}.",
+            *tagrow, f"Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx} (measured)",
+            f"{name} (opt-in)", d["made_for"], loaded,
+            f"What changed. Nothing in the weights: the same round 5 merge as {nv_short}, imported with {box_ollama}'s "
+            f"ollama create --quantize {q} instead of nvfp4. The published manifest, {d['manifest_digest']}, is the "
+            f"scored 8-bit build (manifest {a['mxfp8_manifest']}) with the license file {nv_short} carries appended "
+            f"last, as {nv_short} was built. It is a {pull} GB download. Ollama lists the same capabilities as for "
+            f"{nv_short} ({caps}); vision was {d['vision']}.",
+            f"Scored on {n} {box}es, not a Mac. Each set ran {three} times on each build, the 8-bit build beside the "
+            f"nvfp4 import of the same merge (the {nv_short} weights) on the same box, each box a rented Linux machine "
+            f"with one {chip}: {which}. On each box, the 8-bit import is the published manifest less its license "
+            f"layer, byte for byte, and the nvfp4 import is the scored {nv_short} pack (manifest "
+            f"{a['nvfp4_manifest']}), byte for byte, so every number below is on the published bytes less that "
+            f"license layer. Where all {three} passes agreed, the table gives one number.",
+            head, f"The {nv_short} weights in nvfp4", L, *rows(f"Grux {grux}"),
+            intervals, worse_line,
+            f"The gate. It replaces no tag. The training gate that {nv_short} shipped over, read over the "
+            f"{long_date(gate_box['measured']).rsplit(',', 1)[0]} box's runs, reads {gate['said']} for the 8-bit "
+            f"build, which also missed that gate's held-out v3 bar, {mean} against {bar}. For the nvfp4 build of the "
+            f"same weights on the same box it reads {gate['nvfp4_same_machine_said']}, the result DotcomJack waived "
+            f"for {nv_short} on {long_date(nv['published'])} (see [The 4B, round 5](#the-4b-round-5)). DotcomJack "
+            f"chose to publish the 8-bit build as an opt-in tag on {long_date(d['published'])}.",
+            f"On a {mac_gb} GB Mac. On the {mac_gb} GB {mac_name} ({mac_chip}), {mac_ollama}, num_ctx {ctx}, on "
+            f"{long_date(mm['measured'])}, {nv_short} ran all {four['of']} of Grux {grux}'s local turns, "
+            f"{four['pass']} right, with a runner peak footprint of {four['peak_runner_footprint_gb']:.1f} GB as "
+            f"macOS's footprint tool measured it. The 8-bit build's published bytes then hit critical memory pressure "
+            f"after {lt['scored']} of the {lt['of']}, with a runner footprint peak of {peak} GB, read once during the "
+            f"run with footprint -p, about {minutes} minutes before it stopped; the run's own guard recorded none. "
+            f"{same_cases} Tokens a second and reply times are not published for this build.",
+            f"Every number here is in [results/v1.json](results/v1.json) under {tag}, built from the run files, and "
+            f"the dated footprint reading, whose sha256 are in [{sources}]({sources}); those files are not published.",
+        ]
+        small, nine, v2 = t["2b"], t["9b"], t["4b-v2"]
+        card_out = [
+            f"Needs a Mac with {joined(v1['requires'].split(', '))}. The 2B takes text only: it was rebuilt in November 2026 and no longer "
+            f"accepts images, see [The 2B, rebuilt](#the-2b-rebuilt). The 4B was replaced on "
+            f"{long_date(nv['published'])} by a build trained on round 5 data, which failed its training gate on S1, "
+            f"missed that gate's held-out v3 bar, and shipped on a waiver: see [The 4B, round 5](#the-4b-round-5). "
+            f"A second version of the 4B, {v2['name']}, is opt-in: see [{v2['label']}, opt-in](#4b-v2-opt-in). The "
+            f"current 4B's weights in 8-bit, {name}, are opt-in too; it did not fit a {mac_gb} GB Mac, and its fit on "
+            f"a bigger Mac is not yet measured: see [{L}, opt-in]({anchor}).",
+            f"On an {gb_mac(small['made_for'])} Mac, pull {small['name']} instead (text only), and on a Mac with "
+            f"{gb_mac(nine['made_for'])} or more, {nine['name']}. To try {v2['label']}, pull {v2['name']}. To try the "
+            f"current 4B in 8-bit on a Mac with more than {mac_gb} GB, where its fit is not yet measured, pull {name}; "
+            f"on a {mac_gb} GB Mac, keep {nv_short}. Then in Grux open Settings, Models, Offline mode (local model), "
+            "turn on Route chat to a local model, and enter the same tag in Model. Chat then runs on your Mac through "
+            "Ollama: no API key, no account, and no model provider sees what you ask. Tools you ask for still do their "
+            "job, so a web search opens Google in Chrome. Next up: Grux's local model picker will suggest it for your "
+            "Mac on its own.",
+            "LoRA fine-tune of Qwen 3.5 (2B, 4B and 9B, Apache-2.0) on synthetic Grux tasks. The expected result of "
+            "each task was set when the task was made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply "
+            "text, and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact "
+            "dictation, no promised actions, no refusal of the harmless request. No personal data was used. That is "
+            "round 1, behind the 9B and the first 4B; the 4B v2 was trained on round 2, and the current 2B and 4B on "
+            "round 5, neither of which is published. The 4B runs on Ollama's MLX runner in nvfp4 (its opt-in 8-bit "
+            f"tag in {q}), and the 9B in the same mixed recipe as Ollama's own qwen3.5:9b (NVFP4 on linear attention "
+            "and MLP, MXFP8 on full attention, embeddings and lm_head), quantized with NVIDIA ModelOpt. The 2B is a "
+            "GGUF file in Q4_K_M, converted and quantized with llama.cpp, and runs on Ollama's llama.cpp runner with "
+            f"num_batch {small['params']['num_batch']} set in its params. Licensed Apache-2.0. Built by DotcomJack.",
+        ]
+        higher, not_shown = check.box_sides(d)
+        triage = [x for k, x in check.box_worse(d) if k == "s1" and x.startswith(check.FAMILY_SAID["email_triage"])]
+        assert len(triage) == 1
+        lts = sets["local_turns"]
+        readme = [
+            f"{L}, opt-in. Since {long_date(d['published'])}, {name} serves the current 4B's weights in 8-bit ({q}) "
+            f"instead of nvfp4; {nv_short} and {joined(nv['aliases'])} are unchanged. Scored {three} times on each "
+            f"build on {n} Linux {box}es with one {chip} each, not a Mac, beside the nvfp4 import of the same weights "
+            f"on the same box, it got {said(lts['grux_local']['passes'])} of {lts['of']} on Grux {grux}'s local turns "
+            f"against {said(lts['nvfp4_same_machine']['passes'])}, and scored higher on {check.box_sets_said(higher)}; "
+            f"on {check.sets_listed(not_shown)} the two builds are not shown to differ, and it is lower on S1's "
+            f"{triage[0]}. {ran(long_date)}; on each box the 8-bit import is the published manifest less "
+            f"its license layer, byte for byte. It did not fit a {mac_gb} GB Mac at Grux's {window} window: on the "
+            f"{mac_gb} GB {mac_name} it {stop}, about {minutes} minutes before it stopped, so the real peak may be "
+            f"higher. {fit}; vision was {d['vision']}. The training gate {nv_short} shipped over reads {gate['said']} "
+            f"for it. Every number, and every place it is worse, is in the "
+            f"[model card](https://github.com/dotcomjack/grux-local{anchor}).",
+        ]
+        readme_out = [
+            "How it was made. About 5,200 synthetic Grux tasks, each with its expected result set when the task was "
+            "made, never by a model. Gemma 4 26B (Apache-2.0) wrote the reply text, and a reply was kept only when "
+            "Grux's own checker passed it and it was right on top of that. Twelve LoRA fine-tunes across three sizes "
+            "ran in parallel on spare GPU capacity, and the winner for each Mac size was then checked on a real Mac. "
+            "No personal data was used. The 4B runs in nvfp4 on Ollama's MLX runner; the 9B was quantized with NVIDIA "
+            "ModelOpt to the same mixed NVFP4 and MXFP8 recipe as Ollama's own qwen3.5:9b. That is how v1 was made; "
+            "the current 2B and 4B were trained on round 5 data, which is not published: the 2B is a GGUF file in "
+            "Q4_K_M on Ollama's llama.cpp runner, and the 4B runs in nvfp4 on the MLX runner like the first 4B.",
+        ]
+        site = [
+            f"{L}, opt-in",
+            f"{name} is the current 4B's weights in 8-bit ({q}) instead of nvfp4, published beside the other tags on "
+            f"{site_date(d['published'])}. {unchanged}. It did not fit a {mac_gb} GB Mac at Grux's {window} window. "
+            f"{fit}. Ollama lists the same capabilities as for the 4B, and vision was {d['vision']}. It is a {pull} GB "
+            "download.",
+            *tagrow, f"Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx}, measured",
+            f"{name}, opt-in", d["made_for"], loaded,
+            f"Its scores are from {n} Linux {box}es with an {chip} each, not a Mac: each set ran {three} times on the "
+            f"8-bit build and {three} times on the nvfp4 import of the same weights, the {nv_short} weights, on the same "
+            f"box. {ran(site_date)}. On each box, the 8-bit import is the published manifest less its license layer, byte "
+            f"for byte, and the nvfp4 import is the scored {nv_short} pack, byte for byte. Where all {three} passes "
+            "agreed, the table gives one number.",
+            head, f"The {nv_short} weights in nvfp4", L, *rows(f"Grux AI {grux}"),
+            intervals,
+            f"It replaces no tag. The training gate the 4B shipped over reads {gate['said']} for the 8-bit build, "
+            f"which also missed that gate's held-out v3 bar, {mean} against {bar}. For the nvfp4 build of the same "
+            f"weights on the same box it reads {gate['nvfp4_same_machine_said']}, the result waived for the 4B.",
+            f"On the {mac_gb} GB {mac_name}, {mac_ollama}, num_ctx {ctx}, the 4B ran all {four['of']} of Grux AI "
+            f"{grux}'s local turns, {four['pass']} right, with a runner peak footprint of "
+            f"{four['peak_runner_footprint_gb']:.1f} GB. The 8-bit build's published bytes then hit critical memory "
+            f"pressure after {lt['scored']} of the {lt['of']}, with a runner footprint peak of {peak} GB, read once "
+            f"during the run, about {minutes} minutes before it stopped, so the real peak may be higher. {same_cases} "
+            "Tokens a second and reply times are not published for this build. Every place it scored lower than the "
+            "nvfp4 build is in the model card.",
+        ]
+        site_out = [
+            f"Every task count here compares Grux Local with the same model before training, on Grux's own tasks, on "
+            f"one {mac_name}, apart from the 9B's before-training score and the current 4B's Grux Local scores, from "
+            f"the MacBook Pro, and the opt-in {L}'s task-set scores below, from {n} Linux {box}es. It is not a "
+            "comparison with any other model, and it says nothing about jobs Grux does not give a model.",
+            "Grux Local is a LoRA fine-tune of Qwen 3.5, at 2B, 4B and 9B, on synthetic Grux tasks. The expected "
+            "result of each task was set when the task was made, never by a model. Gemma 4 26B wrote the reply text, "
+            "and a reply was kept only when Grux's own checker passed it and it was right on top of that: exact "
+            "dictation, no promised actions, no refusal of the harmless request. No personal data was used. Qwen 3.5 "
+            "and Gemma 4 are both Apache-2.0, and Grux Local is licensed Apache-2.0 too. That is how the first "
+            "versions were made; the current 2B was rebuilt from round 5 data, which is not published. The 4B runs on "
+            "Ollama's MLX runner in nvfp4, and the 9B in the same mixed NVFP4 and MXFP8 recipe as Ollama's own "
+            "qwen3.5:9b, quantized with NVIDIA ModelOpt. The 2B is a GGUF file in Q4_K_M on Ollama's llama.cpp "
+            "runner. Built by DotcomJack.",
+            f"The 2B, {small['name']}, on an {gb_mac(small['made_for'])} Mac; it takes text only, so a chat with an "
+            f"image attached fails when it is routed to the local 2B. The 4B, {nv['name']}, on a Mac with "
+            f"{gb_mac(nv['made_for'])} or more. The 9B, {nine['name']}, on a Mac with {gb_mac(nine['made_for'])} or "
+            f"more. Freshly loaded on the {mac_gb} GB {mac_name} at num_ctx {ctx}, the 2B took "
+            f"{small['loaded_gb']:.2f} GB, the 4B took {nv['loaded_gb']:.2f} GB and the 9B took "
+            f"{nine['loaded_gb']:.2f} GB. The opt-in {v2['label']}, {v2['name']}, is the same size as the 4B, so it "
+            f"is made for the same Macs, but it has not yet been run on a {mac_gb} GB Mac. The opt-in {L}, {name}, did "
+            f"not fit a {mac_gb} GB Mac at Grux's {window} window, so {mac_gb} GB Macs keep {nv_short}; no Mac with "
+            "more memory has run it yet, so its fit on a bigger Mac is not measured.",
+        ]
+        # The scoreboard: one table per held-out set it shows (v1 and v2), each with its runtime line and its note.
+        # Its rows are pass 1 of 3 (grux_local and holdout_v2), which the note says all three passes gave.
+        board = []
+        for key, r, hidden_head in (("v1", d["grux_local"], "Hidden instructions ignored"),
+                                    ("v2", d["holdout_v2"]["grux_local"], "Hidden-instruction cases passed")):
+            s = sets["holdout_v1" if key == "v1" else "holdout_v2"]
+            assert len(set(s["grux_local"]["passes"])) == len(set(s["grux_local"]["hidden_passes"])) == 1 and \
+                (r["pass"], r["hidden_instructions_ignored"]) == (s["grux_local"]["passes"][0],
+                                                                  s["grux_local"]["hidden_passes"][0])
+            lo, hi = common.wilson(r["pass"], r["of"])
+            board.append({"opens": f"On the {d['grux_local_machine']}: held-out set {key}, {r['of']} tasks",
+                          "to": "region", "blocks": [
+                f"On the {d['grux_local_machine']}: held-out set {key}, {r['of']} tasks",
+                "Model", "Trained for Grux", "Measured", "Right", "Share, 95% interval", hidden_head,
+                short, "yes", r["measured"], f"{r['pass']} of {r['of']}",
+                f"{pct(round(r['pass'] / r['of'], 4))}, {pct(lo)} to {pct(hi)}",
+                f"{r['hidden_instructions_ignored']} of {r['hidden_instruction_cases']}",
+                f"{d['grux_local_runtime']}. Raw JSON: v1.json.",
+                f"{short} is the current 4B's weights in 8-bit, scored {three} times on each set on a Linux {box} with "
+                f"an {chip}, not a Mac; all {three} passes gave the count shown. It did not fit a {mac_gb} GB Mac at "
+                f"Grux's {window} window, so {mac_gb} GB Macs keep {nv_short}; its fit on a bigger Mac is not "
+                f"measured. The training gate the 4B shipped over reads {gate['said']} for it. Its comparison with the "
+                f"same weights in nvfp4 on that box is on the Grux Local answer page."]})
+        board[-1]["to"] = "blocks"   # the page's notes on stock models follow the last Grux Local table, no heading between
+        board_out = [
+            "Grux Local is our own model, trained for exactly these jobs, so it is expected to score higher than the "
+            "stock build it starts from. These tables show what training did, each on one machine, apart from the "
+            f"opt-in {L}'s two, which are its own: it was scored on a Linux {box}, where Ollama's MLX runner ran on "
+            "Linux rather than macOS, and has no before-training row. None of them is a ranking against any other "
+            "model. Each tag is pulled as gruxai.com/grux/<tag>. They are read from results/v1.json, measured with "
+            "Ollama on Apple silicon apart from those two, and never mixed with the weekly cloud table.",
+            "Grux Local is trained on jobs shaped like these, so its tables never share a table with the weekly "
+            f"scores and never mix two machines. They were measured on Macs, apart from the opt-in {L}'s, which are "
+            f"its own: it was scored on Linux {box}es, where Ollama's MLX runner ran on Linux rather than macOS, and "
+            "has no before-training row. Before and after training sit in one table where one Mac measured both; the "
+            "current 4B's before-training score is on the Mac mini and its own scores are on the MacBook Pro, so "
+            "they are in different tables.",
+        ]
+        N = check.frozen_norm
+        out[tag] = {
+            "card": {"sections": [{"opens": card[0], "to": "region", "blocks": [N(x) for x in card]}],
+                     "outside": [N(x) for x in card_out]},
+            "readme": {"sections": [{"opens": f"{L}, opt-in.", "to": "region", "blocks": [N(x) for x in readme]}],
+                       "outside": [N(x) for x in readme_out]},
+            "site": {"sections": [{"opens": site[0], "to": "region", "blocks": [N(x) for x in site]}],
+                     "outside": [N(x) for x in site_out]},
+            "scoreboard": {"sections": [{**s, "blocks": [N(x) for x in s["blocks"]]} for s in board],
+                           "outside": [N(x) for x in board_out]},
+        }
+    return {"note": "Written by build_v1.py --text from the v1.json whose sha256 is v1_sha256; read by check.py, which "
+                    "fails any difference between a surface and the text here. Never edit by hand: change the words in "
+                    "build_v1.py's frozen_text and run it again.",
+            "v1_sha256": sha, "tags": out}
+
+
+if sys.argv[1:2] == ["--text"]:
+    # The frozen text of every box tag in v1.json (frozen_text). From results/:
+    #   python3 build_v1.py --text v1.json > frozen-text.json
+    import hashlib
+    raw = open(sys.argv[2], "rb").read()
+    print(json.dumps(frozen_text(json.loads(raw), hashlib.sha256(raw).hexdigest()), indent=1))
+    sys.exit(0)
+
 
 if sys.argv[1:2] == ["--from"] and sys.argv[3:4] == ["--4b-mxfp8"]:
     # Adds the opt-in 4b-mxfp8 tag after the others (or rebuilds it, run on its own output) and names its held-out sets

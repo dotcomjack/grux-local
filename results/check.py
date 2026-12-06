@@ -56,12 +56,22 @@ the footprint peak read once, with how long before the stop), the 4B's own run i
 that it did not fit a 16 GB Mac, that its fit on a bigger Mac is not measured and 16 GB Macs keep the 4B, that its
 speeds are not published, and that vision was not tested; on the card, every family it scored lower on and its load
 against the 4B's; on the Grux README, one paragraph of the same, with the sets it scored higher on, the sets where the
-two builds are not shown to differ, and S1's mail triage. In its whole section, and in any sentence that names it, no
-surface may put a time, a speed or a comparative speed word, a GB figure other than those v1.json publishes for it
-(the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak and load), a Mac of any
-model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory, an "(Apple chip, N GB)"
-machine, a size it is made for, fits, needs or runs on, or "more than N GB" without saying its fit there is not
-measured. A surface that must carry it and has no such section fails.
+two builds are not shown to differ, and S1's mail triage. Its section on each surface is frozen (frozen_check): the
+card's and the answer page's "4B 8-bit, opt-in", the Grux README's paragraph and, on the scoreboard page (read for
+this alone, --scoreboard), its two tables with their notes must each read, block by block, exactly as
+results/frozen-text.json holds them, which build_v1.py --text writes from v1.json's values (the file names the sha256
+of the v1.json it was built from, and must name this one's). An added, dropped, changed or moved sentence anywhere in a
+section fails, and so does a missing section. Outside its sections, a block (paragraph, table cell, list item, FAQ
+answer) that names the build, "mxfp8" or "8-bit" in any spelling, must be one of the blocks that file allowlists for
+the surface (today the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
+how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, and the scoreboard's intro
+and FAQ answer), word for word; a block right after one that names it, whose first sentence holds "it", "its",
+"they" or the like, is read as about it and must be allowlisted too. In any sentence outside the section that names
+its label or tag, no surface may put a time, a speed or a comparative speed word, a GB figure other than those
+v1.json publishes for it (the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak
+and load), a Mac of any model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory,
+an "(Apple chip, N GB)" machine, a size it is made for, fits, needs or runs on, or "more than N GB" without saying its
+fit there is not measured. None of this runs for a v1.json with no such tag.
 Exit 0 only when every surface passes; a surface with nothing matched is a FAIL, never a pass.
 """
 import argparse
@@ -85,6 +95,8 @@ LIVE = {
     "site": "https://gruxai.com/answers/grux-local-model/",
     "blog": "https://dotcomjack.com/blog/jybp4hg1",
     "registry": "https://gruxai.com",
+    # Read only for a box tag's frozen text (frozen_check): its own two tables and the lines that name it.
+    "scoreboard": "https://gruxai.com/grux-local/scoreboard/",
 }
 UA = {"User-Agent": "grux-local-numbers-check"}
 
@@ -387,15 +399,148 @@ def label_owner(v1):
 
 def box_section_raw(raw, label):
     """A box tag's section on a surface, raw: from the heading (markdown ## or HTML h2/h3) or bold lead (the Grux
-    README's paragraph) that opens with its label, to the next heading, or the end of that paragraph. None when absent."""
+    README's paragraph) that opens with its label, to the next heading, or to the next paragraph that opens in bold or
+    heading (so a paragraph added after its own runs inside it). None when absent."""
     s = raw.decode("utf-8", "replace")
     L = re.escape(label)
     if "<html" in s[:2000].lower():
         m = re.search(rf"<h([23])\b[^>]*>\s*{L}\b[^<]*</h\1>.*?(?=<h[1-3]\b|</main>|\Z)", s, re.S | re.I)
     else:
         m = re.search(rf"^#{{2,3}} {L}\b[^\n]*\n.*?(?=^#{{1,3}} |\Z)", s, re.S | re.M) or \
-            re.search(rf"^\*\*{L}\b[^*\n]*\*\*.*?(?=\n[ \t]*\n|\Z)", s, re.S | re.M)
+            re.search(rf"^\*\*{L}\b[^*\n]*\*\*.*?(?=\n[ \t]*\n[ \t]*(?:\*\*|#)|\Z)", s, re.S | re.M)
     return m.group(0) if m else None
+
+
+# What names a box tag's build in a block: its quantization (any case: the 9B's recipe says MXFP8 too, so such a block
+# must be allowlisted as well) or "8-bit", however spelled. REFERS is the narrower set, its tag, label or "8-bit", after
+# which a block that opens on a pronoun is read as about it; the 9B's "MXFP8" recipe line is not such a block.
+NAMED = r"(?i:mxfp8|\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)"
+REFERS = r"(?i:\b(?:8|eight)[\s\u2010\u2011-]?bits?\b)|mxfp8"
+PRONOUN = r"(?i:\b(?:it|its|itself|they|them|their)\b)"
+
+
+def frozen_norm(s):
+    """A block's text as the frozen data holds it: markup gone and whitespace collapsed as text_of does, and no space
+    before a comma, stop or closing parenthesis that ends a word, nor after an opening one (an HTML tag beside a comma
+    leaves one: "<code>...</code>, opt-in")."""
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\(\s+", "(", re.sub(r"\s+(?=[,.;!?)](?:\s|$))", "", s))
+
+
+def blocks_of(raw):
+    """The surface as an ordered list of (kind, lead, text): each heading ("h1" to "h6"), table cell, list item, FAQ
+    question and answer, and paragraph its own block, split where sentences_of splits. kind is "h<n>" for a heading,
+    "lead" for a markdown paragraph that opens in bold (the Grux README's sections), else "p"; lead is the heading's
+    text, or the bold opening of a lead paragraph."""
+    s = raw.decode("utf-8", "replace")
+    out = []
+    if "<html" in s[:2000].lower():
+        s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
+        m = re.search(r"<main\b.*?</main>", s, re.S | re.I)
+        s = m.group(0) if m else s
+        s = re.sub(r"<h([1-6])\b[^>]*>", lambda m: f"\n\n\x01h{m.group(1)}\x02", s, flags=re.I)
+        s = re.sub(r"</(?:p|td|th|li|dd|dt|h\d|caption)>|<br\s*/?>", "\n\n", s, flags=re.I)
+        s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+        for b in re.split(r"\n\s*\n", s):
+            h = re.match(r"\s*\x01(h\d)\x02", b)
+            t = frozen_norm(b.replace("\x01", " ").replace("\x02", " ")[h.end():] if h else b)
+            if t:
+                out.append((h.group(1), t, t) if h else ("p", "", t))
+        return out
+    s = re.sub(r"^\s*>\s?", "", s, flags=re.M)
+    s = re.sub(r"(?m)^(#{1,6} .*)$", r"\n\n\1\n\n", s)
+    for b in re.split(r"\n\s*\n", s):
+        h = re.match(r"\s*(#{1,6}) (.*)", b)
+        if h:
+            t = frozen_norm(h.group(2).replace("**", "").replace("`", ""))
+            out.append((f"h{len(h.group(1))}", t, t))
+            continue
+        lead = re.match(r"\s*\*\*([^*\n]+)\*\*", b)
+        for cell in b.replace("**", "").replace("`", "").split("|"):
+            t = frozen_norm(cell)
+            if t and not re.fullmatch(r":?-{3,}:?", t):
+                out.append(("lead", frozen_norm(lead.group(1)), t) if lead else ("p", "", t))
+                lead = None   # only the paragraph's first block opens in bold
+    return out
+
+
+def first_sentence(block):
+    """A block's first sentence, after its bold opening if it has one."""
+    kind, lead, t = block
+    if kind == "lead" and t.startswith(lead):
+        t = t[len(lead):].strip()
+    return re.split(r"(?<=[.!?:])\s+", t)[0]
+
+
+def frozen_check(raw, want):
+    """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
+    section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
+    from its opening to the next heading of level 3 or above (a heading) or to the next bold lead or heading (a lead);
+    "to": "blocks" reads only as many blocks as are frozen, and what follows is outside (the scoreboard's last Grux Local
+    table runs on into notes about other models with no heading between). Outside every section, a block that names the
+    build (NAMED) must be one of the allowlisted blocks, each as often as listed; and the block right after one that
+    names it (REFERS) is read as about it when its first sentence holds a pronoun ("It works on 16 GB Macs."), so it
+    must be allowlisted too. Returns (sections found, blocks compared, outside blocks naming it, problems)."""
+    blocks = blocks_of(raw)
+    used, problems, found, compared, named = set(), [], 0, 0, 0
+    for tag, w in want:
+        for sec in w["sections"]:
+            starts = [i for i, (k, l, _) in enumerate(blocks) if k != "p" and l == sec["opens"] and i not in used]
+            if not starts:
+                problems.append(f"{tag}: no section opening {sec['opens']!r}")
+                continue
+            i = starts[0]
+            heading = blocks[i][0] != "lead"
+            j = i + 1
+            while j < len(blocks) and not (blocks[j][0][1:] in ("1", "2", "3") if heading else blocks[j][0] != "p"):
+                j += 1
+            if sec["to"] == "blocks":
+                j = min(j, i + len(sec["blocks"]))
+            got, exp = [t for _, _, t in blocks[i:j]], sec["blocks"]
+            found += 1
+            compared += len(got)
+            used |= set(range(i, j))
+            if got != exp:
+                k = next((k for k, (x, y) in enumerate(zip(got, exp)) if x != y), min(len(got), len(exp)))
+                g, e = (got[k] if k < len(got) else "(nothing)"), (exp[k] if k < len(exp) else "(nothing)")
+                c = next((c for c, (x, y) in enumerate(zip(g, e)) if x != y), min(len(g), len(e)))
+                problems.append(f"{tag}: section {sec['opens']!r} differs at block {k + 1} of {len(exp)} "
+                                f"({len(got)} on the surface): want ...{e[max(0, c - 50):c + 70]!r}, "
+                                f"got ...{g[max(0, c - 50):c + 70]!r}")
+        allow = collections.Counter(w["outside"])
+        for i, (k, _, t) in enumerate(blocks):
+            if i in used:
+                continue
+            about = re.search(NAMED, t) or (
+                i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
+                re.search(PRONOUN, first_sentence(blocks[i])))
+            if not about:
+                continue
+            named += 1
+            if allow[t] > 0:
+                allow[t] -= 1
+                continue
+            why = "names it" if re.search(NAMED, t) else "follows a block that names it and opens on a pronoun"
+            problems.append(f"{tag}: a block outside its section {why}, and is not one of the {len(w['outside'])} "
+                            f"allowlisted: {t[:160]!r}")
+    return found, compared, named, problems
+
+
+def load_frozen(path, v1_raw, boxed):
+    """The frozen text of every box tag (results/frozen-text.json, written by build_v1.py --text from v1.json), or a
+    problem: missing, built from another v1.json (its sha256 must be this one's), or missing a box tag."""
+    try:
+        fz = json.load(open(path))
+    except Exception as e:
+        return None, f"no frozen text at {path} ({e}); build it with build_v1.py --text"
+    sha = hashlib.sha256(v1_raw).hexdigest()
+    if fz.get("v1_sha256") != sha:
+        return None, (f"{path} was built from v1.json {str(fz.get('v1_sha256'))[:12]}, not this one ({sha[:12]}): "
+                      "rebuild it with build_v1.py --text")
+    gone = [t for t in boxed if t not in fz.get("tags", {})]
+    if gone:
+        return None, f"{path} holds no frozen text for {', '.join(gone)}"
+    return fz, None
 
 
 def box_spans(raw, text, v1):
@@ -1079,8 +1224,9 @@ def box_rows(tag, d, top, nv):
     a table whose header names the boxes, which box scored which sets and that each imported the published bytes, the
     paired intervals, the gate it fails quoted as written with its held-out v3 miss, its one Mac reading (the local
     turns stopped on memory pressure, the footprint peak read once), its fit, that its speeds are not published, that
-    vision was not tested, and every place it is worse. Bans (box_bans) hold over its whole section. nv is the tag whose
-    weights it carries in nvfp4 (the 4b), whose own run on the Mac mini and load it restates."""
+    vision was not tested, and every place it is worse. Bans (box_bans) hold outside its section, whose every word is
+    frozen (frozen_check). nv is the tag whose weights it carries in nvfp4 (the 4b), whose own run on the Mac mini and
+    load it restates."""
     L, T, g, mm = d["label"], re.escape(f"grux-local:{tag}"), d["box_gate"], d["mac_mini"]["local_turns"]
     four = mm["4b_same_session"]
     rows = [
@@ -1134,7 +1280,8 @@ def box_rows(tag, d, top, nv):
     return rows + box_bans(tag, d, nv)
 
 
-# What no sentence in a box tag's section, nor any sentence that names it, may say. Each is one sentence's pattern.
+# What no sentence outside a box tag's section that names it may say (inside it, frozen_check holds every word). Each
+# is one sentence's pattern.
 # A time or a speed: none is published for it. A Mac size: no Mac but the 16 GB Mac mini has run it, and it did not
 # fit there, so no surface may say it is made for, fits, needs or runs on a size, or "more than N GB" (or a bigger Mac,
 # or a Mac with more memory) without saying its fit there is not measured (or that no such Mac has run it).
@@ -1179,8 +1326,9 @@ def box_gb(d, nv):
 
 def box_bans(tag, d, nv):
     """What no surface may say of such a tag. Over the whole text: another count for where its Mac mini run stopped, or
-    another peak. Over every sentence of its section and every other sentence that names it ("ban:<tag>" rows, read by
-    main against those sentences): BOX_BANS, and any GB figure but those box_gb allows, however it is phrased."""
+    another peak. Over every sentence outside its section that names it ("ban:<tag>" rows, read by main against those
+    sentences; inside it, frozen_check holds every word): BOX_BANS, and any GB figure but those box_gb allows, however
+    it is phrased."""
     mm = d["mac_mini"]["local_turns"]
     L = d["label"]
     ok = "|".join(re.escape(x) for x in box_gb(d, nv))
@@ -1195,18 +1343,18 @@ def box_bans(tag, d, nv):
 
 
 def ban_sentences(raw, v1):
-    """{box tag: the sentences its bans are read on}: every sentence of its section, and every other sentence on the
-    surface that names its label or tag."""
+    """{box tag: the sentences its bans are read on}: every sentence outside its section that names its label or tag,
+    found by position (the section cut out of the surface), so a sentence of the section repeated elsewhere is read
+    there too. Inside the section the frozen text holds every word (frozen_check), so no ban is read there."""
     out = {}
     for tag, d in v1["tags"].items():
         if "box_sets" not in d:
             continue
         chunk = box_section_raw(raw, d["label"])
-        inside = sentences_of(chunk.encode()) if chunk else []
-        if chunk and "<html" in raw[:2000].decode("utf-8", "replace").lower():   # a fragment: sentences_of needs <main>
-            inside = sentences_of(b"<html><main>" + chunk.encode() + b"</main></html>")
+        s = raw.decode("utf-8", "replace")
+        rest = (s.replace(chunk, "\n\n", 1) if chunk else s).encode()
         names = rf"\b{re.escape(d['label'])}\b|grux-local:{re.escape(tag)}(?![\w-])"
-        out[tag] = inside + [x for x in sentences_of(raw) if re.search(names, x) and x not in inside]
+        out[tag] = [x for x in sentences_of(rest) if re.search(names, x)]
     return out
 
 
@@ -1592,8 +1740,10 @@ def main():
         ap.add_argument("--" + k, default=v)
     ap.add_argument("--results", default=os.path.join(HERE, "v1.json"))
     ap.add_argument("--blobs", type=int, default=0, help="ranged blob GETs to fire at once (0 = skip)")
+    ap.add_argument("--frozen", help="the frozen text of each box tag (default: frozen-text.json beside --results)")
     a = ap.parse_args()
-    v1 = json.load(open(a.results))
+    v1_raw = open(a.results, "rb").read()
+    v1 = json.loads(v1_raw)
     rows, headline, allowed, of, hc = expected(v1)
     old = blog_view(v1)
     _, headline_old, allowed_old, _, _ = expected(old)
@@ -1604,6 +1754,28 @@ def main():
     failed = len(problems)
     for p in problems:
         print(f"FAIL v1.json: {p}")
+    # A box tag's section on each surface, and every block outside it that names it, are frozen (frozen_check). Nothing
+    # here runs for a v1.json with no box tag, so such a run prints what it did before.
+    boxed = [t for t, d in v1["tags"].items() if "box_sets" in d]
+    frozen = None
+    if boxed:
+        frozen, why = load_frozen(a.frozen or os.path.join(os.path.dirname(os.path.abspath(a.results)),
+                                                           "frozen-text.json"), v1_raw, boxed)
+        if why:
+            print(f"FAIL frozen text: {why}")
+            failed += 1
+
+    def freeze(name, raw, src):
+        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name]) for t in boxed])
+        want = sum(len(frozen["tags"][t][name]["sections"]) for t in boxed)
+        allow = sum(len(frozen["tags"][t][name]["outside"]) for t in boxed)
+        ok = not bad and n_sec == want > 0
+        print(f"{'PASS' if ok else 'FAIL'} {name} frozen {', '.join(v1['tags'][t]['label'] for t in boxed)}: "
+              f"{n_sec} of {want} sections found, {n_blocks} blocks compared, {n_named} other blocks name it "
+              f"({allow} allowlisted), {len(bad)} problems ({src})")
+        for b in bad:
+            print(f"     {b}")
+        return ok
     for name in ("card", "readme", "site", "blog"):
         src = getattr(a, name)
         try:
@@ -1649,6 +1821,14 @@ def main():
             print(f"     absolute claim: {c}")
         for c in loose:
             print(f"     unscoped: {c}")
+        if frozen and name != "blog":   # the blog is dated and carries no box tag
+            failed += not freeze(name, ours, src)
+    if frozen:   # the scoreboard is read for the frozen text alone
+        try:
+            failed += not freeze("scoreboard", fetch(a.scoreboard)[0], a.scoreboard)
+        except Exception as e:
+            print(f"FAIL scoreboard: could not read {a.scoreboard}: {e}")
+            failed += 1
     for tag, d in v1["tags"].items():
         for ref in [tag] + d["aliases"]:
             url = f"{a.registry.rstrip('/')}/v2/grux/grux-local/manifests/{ref}"
