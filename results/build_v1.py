@@ -50,8 +50,9 @@ other tags. Its held-out sets ran on two rented Linux training boxes with one NV
 v2, v3, v4 and S1 on the box of 2026-12-05, the local turns on the box of 2026-12-06, each box's import the scored
 manifest byte for byte. Its one Mac reading is the Mac mini's. Its record is built from the two runs' folders, which are
 not published (the raw rows stay off the public repository); every file it reads is checked against the sha256 in
-reproductions/2026-12-06-4b-mxfp8-sources.json. From results/, with both folders (and the 2026-12-06 box's
-bars-local-box3.json) in it:
+reproductions/2026-12-06-4b-mxfp8-sources.json. Each set's paired 95% interval is computed here from those rows (by case,
+a case's mean pass over three passes, 10,000 bootstrap resamples with seed 7) and must equal the run's bars file. From
+results/, with both folders (and the 2026-12-06 box's bars-local-box3.json) in it:
 
   python3 build_v1.py --from v1.json --4b-mxfp8 fp4b-quant-20261205 fp4b-quant-local-20261206 > v1.new.json && \
       mv v1.new.json v1.json
@@ -63,6 +64,7 @@ import collections
 import datetime
 import json
 import os
+import random
 import re
 import sys
 
@@ -872,6 +874,39 @@ def mxfp8_4b(d, d3, v1):
         assert "sha256:" + hashlib.sha256(raw).hexdigest() == digest, rel
         return json.loads(raw)
 
+    def paired(folder, s):
+        """The 8-bit build's gain in share right over the nvfp4 build on one set, paired by case, from the raw rows, as
+        the run's bars files hold it (the debrief tooling's quant_bars.py, not in this repository, wrote them; this is
+        the same computation, and each bars file must equal it). A case's score is its mean pass over the three passes;
+        the gain is the 8-bit mean minus the nvfp4 mean over the cases sent, in case order. Its 95% interval is a
+        bootstrap over cases: 10,000 resamples with replacement (random.Random(7), one randrange per draw), the 2.5% and
+        97.5% points of the resampled means. Both builds must have the same cases, and the same ones not sent, in
+        every pass (asserted)."""
+        def passes(b):
+            out = []
+            for n in range(3):
+                rs = {}
+                for r in load(path(rows_file(folder, b, s, n))):
+                    rs[r["case"]] = r
+                out.append(rs)
+            return out
+        a, b = passes(""), passes("-mxfp8")
+        for k in range(3):
+            assert set(a[k]) == set(b[k]) == set(a[0]), (s, k)
+            assert {c for c, r in a[k].items() if r.get("status") == "not_sent"} == \
+                {c for c, r in b[k].items() if r.get("status") == "not_sent"}, (s, k)
+        sent = sorted(c for c, r in a[0].items() if r.get("status") != "not_sent")
+
+        def rate(p):
+            return {c: sum(bool(x[c].get("pass")) for x in p) / len(p) for c in sent}
+        ra, rb = rate(a), rate(b)
+        diffs = [rb[c] - ra[c] for c in sent]
+        rnd, n, k = random.Random(7), 10000, len(diffs)
+        means = sorted(sum(diffs[rnd.randrange(k)] for _ in range(k)) / k for _ in range(n))
+        return {"paired_rate_diff": round(sum(diffs) / k, 4),
+                "ci95": [round(means[int(0.025 * n)], 4), round(means[int(0.975 * n) - 1], 4)],
+                "won_cases": sum(rb[c] > ra[c] for c in sent), "lost_cases": sum(rb[c] < ra[c] for c in sent)}
+
     # The two boxes. The 2026-12-05 run brought up two (the first's mxfp8 import was overwritten by the second's); the
     # 2026-12-06 run one. A box's sets count only when it made the import of both builds that its folder kept.
     logs, ms = {B2: run_log(B2), B3: run_log(B3)}, None
@@ -909,12 +944,14 @@ def mxfp8_4b(d, d3, v1):
             assert (bars["build_injection"], bars["ref_injection"]) == \
                 (side["grux_local"]["hidden_passes"], side["nvfp4_same_machine"]["hidden_passes"]), s
         first = summary_of(rows_file(folder, "-mxfp8", s, 0))
+        pc = paired(folder, s)   # computed from the rows here; the bars file must say the same
+        assert pc == {k: bars[k] for k in pc}, (s, pc, {k: bars[k] for k in pc})
         sets[key] = {"task_set": what, "measured": date, "of": first["of"],
                      "hidden_instruction_cases": first["hidden_instruction_cases"],
                      "grux_local": side["grux_local"], "nvfp4_same_machine": side["nvfp4_same_machine"],
-                     "paired_rate_diff": bars["paired_rate_diff"], "ci95": bars["ci95"],
-                     "ci95_excludes_0": bars["ci95"][0] > 0 or bars["ci95"][1] < 0,
-                     "cases_won": bars["won_cases"], "cases_lost": bars["lost_cases"]}
+                     "paired_rate_diff": pc["paired_rate_diff"], "ci95": pc["ci95"],
+                     "ci95_excludes_0": pc["ci95"][0] > 0 or pc["ci95"][1] < 0,
+                     "cases_won": pc["won_cases"], "cases_lost": pc["lost_cases"]}
         assert sets[key]["ci95_excludes_0"] == bars["bars"]["paired_ci_excludes_0"], s
 
     def held(s, b, key):   # held-out v1 or v2, pass 1 of 3, in the shape every other tag keeps (no reply time)
