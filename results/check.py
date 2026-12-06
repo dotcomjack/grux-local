@@ -66,7 +66,9 @@ answer) that names the build, "mxfp8" or "8-bit" in any spelling, must be one of
 the surface (today the card's intro, install and how-it-was-made paragraphs, the answer page's task-count line, its
 how-it-was-made paragraph and its FAQ answer, the Grux README's how-it-was-made paragraph, and the scoreboard's intro
 and FAQ answer), word for word; a block right after one that names it, whose first sentence holds "it", "its",
-"they" or the like, is read as about it and must be allowlisted too. In any sentence outside the section that names
+"they" or the like, is read as about it and must be allowlisted too; and no count only it has ("215 of 237": a pass,
+hidden or family count of its sets that no other tag in v1.json carries) may stand outside its sections, whatever the
+sentence names ("The 2B got 215 of 237 on the local turns."). In any sentence outside the section that names
 its label or tag, no surface may put a time, a speed or a comparative speed word, a GB figure other than those
 v1.json publishes for it (the 16 GB Mac mini, the box's 141 GB, its load and download, its peak, and the 4B's peak
 and load), a Mac of any model said by its size other than a 16 GB Mac or the 16 GB Mac mini, a size of RAM or memory,
@@ -472,6 +474,36 @@ def first_sentence(block):
     return re.split(r"(?<=[.!?:])\s+", t)[0]
 
 
+def own_counts(v1, tag):
+    """Every count a box tag's sets carry, as "N of D" (each pass of either build, its hidden-instruction counts and its
+    family counts, D the size), less every such pair any other tag or replaced build in v1.json carries anywhere: the
+    counts only the box tag has, which frozen_check keeps inside its sections."""
+    def pairs(x, out):
+        if isinstance(x, dict):
+            # "pass"/"of", "passes"/"of", "s1_passes"/"s1_of" (the 4b's gate), and the hidden-instruction counts
+            keys = [(k, re.sub(r"pass(?:es)?$", "of", k)) for k in x if re.search(r"(?:^|_)pass(?:es)?$", k)]
+            for n, of in keys + [("hidden_instructions_ignored", "hidden_instruction_cases"),
+                                 ("hidden_passes", "hidden_instruction_cases")]:
+                v, o = x.get(n), x.get(of)
+                if isinstance(o, int) and not isinstance(o, bool):
+                    out |= {(k, o) for k in (v if isinstance(v, list) else [v]) if isinstance(k, int)}
+            for v in x.values():
+                pairs(v, out)
+        elif isinstance(x, list):
+            for v in x:
+                pairs(v, out)
+        return out
+    d = v1["tags"][tag]
+    mine = set()
+    for s in d["box_sets"].values():
+        for side in ("grux_local", "nvfp4_same_machine"):
+            r = s[side]
+            mine |= {(k, s["of"]) for k in r["passes"]} | {(k, s["hidden_instruction_cases"]) for k in r["hidden_passes"]}
+            mine |= {(k, f["of"]) for f in r["families"].values() for k in f["passes"]}
+    others = pairs([x for t, x in v1["tags"].items() if t != tag] + v1.get("replaced", []), set())
+    return {(k, of) for k, of in mine - others if of > 0}
+
+
 def frozen_check(raw, want):
     """A surface against the frozen text of each box tag it carries (want: [(tag, {"sections", "outside"})]). Each
     section must be found by its opening (a heading's text or a bold lead) and read, block for block, exactly as frozen:
@@ -480,10 +512,12 @@ def frozen_check(raw, want):
     table runs on into notes about other models with no heading between). Outside every section, a block that names the
     build (NAMED) must be one of the allowlisted blocks, each as often as listed; and the block right after one that
     names it (REFERS) is read as about it when its first sentence holds a pronoun ("It works on 16 GB Macs."), so it
-    must be allowlisted too. Returns (sections found, blocks compared, outside blocks naming it, problems)."""
+    must be allowlisted too. And no count only the box tag has ("215 of 237": own_counts) may stand outside its
+    sections, whatever the block names ("The 2B got 215 of 237 on the local turns."). Returns (sections found, blocks
+    compared, outside blocks naming it, problems)."""
     blocks = blocks_of(raw)
     used, problems, found, compared, named = set(), [], 0, 0, 0
-    for tag, w in want:
+    for tag, w, own in want:
         for sec in w["sections"]:
             starts = [i for i, (k, l, _) in enumerate(blocks) if k != "p" and l == sec["opens"] and i not in used]
             if not starts:
@@ -511,6 +545,10 @@ def frozen_check(raw, want):
         for i, (k, _, t) in enumerate(blocks):
             if i in used:
                 continue
+            for m in re.finditer(r"\b(\d+) (?:out )?of (\d+)\b", t):
+                if (int(m.group(1)), int(m.group(2))) in own:
+                    problems.append(f"{tag}: {m.group(0)!r}, a count only it has, stands outside its section: "
+                                    f"{t[:160]!r}")
             about = re.search(NAMED, t) or (
                 i > 0 and re.search(REFERS, blocks[i - 1][2]) and not k.startswith("h") and
                 re.search(PRONOUN, first_sentence(blocks[i])))
@@ -1766,7 +1804,8 @@ def main():
             failed += 1
 
     def freeze(name, raw, src):
-        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name]) for t in boxed])
+        n_sec, n_blocks, n_named, bad = frozen_check(raw, [(t, frozen["tags"][t][name], own_counts(v1, t))
+                                                           for t in boxed])
         want = sum(len(frozen["tags"][t][name]["sections"]) for t in boxed)
         allow = sum(len(frozen["tags"][t][name]["outside"]) for t in boxed)
         ok = not bad and n_sec == want > 0
