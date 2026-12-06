@@ -619,13 +619,22 @@ check("a GGUF whose sha256 differs is not kept", r.startswith("failed: sha256") 
 # A local stand-in for ssh: `fake_ssh.py <host> <command>` runs the command with sh in a scratch "remote home" and,
 # like ssh to the Mini (measured: exit 0 whatever ran), always exits 0: the command's own rc line is the only truth.
 # FAKE_SSH_GATE makes it answer with a sign-in URL and run nothing; FAKE_SSH_CUT=N makes a `cat >` read N bytes and
-# hang up.
+# hang up; FAKE_SSH_SHORT makes a `cat >` take every byte, keep half and say rc=0; FAKE_SSH_MV_SILENT renames and
+# loses the reply.
 FAKE_SSH = os.path.join(tempfile.mkdtemp(), "fake_ssh.py")
 open(FAKE_SSH, "w").write("""import os, subprocess, sys
 host, cmd = sys.argv[1], sys.argv[2]
 open(os.environ["FAKE_SSH_LOG"], "a").write(host + "\\t" + cmd + "\\n")
 if os.environ.get("FAKE_SSH_GATE"):
     print("This connection requires an additional check. To authenticate, visit: https://login.example/a/x")
+    sys.exit(0)
+if os.environ.get("FAKE_SSH_SHORT") and cmd.startswith("cat > "):   # takes every byte, keeps half, says rc=0
+    data = sys.stdin.buffer.read()
+    open(os.path.join(os.environ["FAKE_SSH_HOME"], cmd[6:].split(";")[0].strip().strip("'")), "wb").write(data[:len(data) // 2])
+    print("rc=0")
+    sys.exit(0)
+if os.environ.get("FAKE_SSH_MV_SILENT") and cmd.startswith("mv -f "):   # renames, then the reply is lost
+    subprocess.run(["sh", "-c", cmd], cwd=os.environ["FAKE_SSH_HOME"], stdout=subprocess.DEVNULL)
     sys.exit(0)
 cut = int(os.environ.get("FAKE_SSH_CUT") or 0)
 if cut and cmd.startswith("cat > "):
@@ -663,7 +672,8 @@ for argv, why in ((["--pull-host", "me@mac-host"], "--pull-host without --pull")
                   (["--pull", "4b", "--pull-host", "h", "--pull-dir", "~/"], "a pull dir that is the home itself"),
                   (["--expect-sha", "4b=" + "f" * 63], "a 63-hex sha"), (["--expect-sha", "4b=" + "g" * 64], "a non-hex sha"),
                   (["--expect-sha", "5b=" + "f" * 64], "an unknown tier"),
-                  (["--pull", "4b", "--pull-host", "h", "--pull-host-floor-gb", "-1"], "a negative host floor")):
+                  (["--pull", "4b", "--pull-host", "h", "--pull-host-floor-gb", "-1"], "a negative host floor"),
+                  (["--tiers", "2b", "--expect-sha", "4b=" + "f" * 64], "--expect-sha for a tier the run does not build")):
     try:
         g.parse_args(["--run", td, "--train-root", td] + argv)
         refused = False
@@ -684,9 +694,10 @@ check("with --pull-host the GGUF lands on the host, whole, under its name", r ==
       "gguf-m-Q4_K_M.gguf" and os.path.exists(rf) and open(rf, "rb").read() == big, r)
 check("... and nothing of it is written here (no file, no .part)", os.listdir(here) == [], str(os.listdir(here)))
 check("... every ssh call went to the named host", {h_ for h_, _ in ssh_log()} == {"me@mac-host"}, str(ssh_log()[:2]))
+sha_at = [i for i, (_, c) in enumerate(ssh_log()) if "shasum" in c]
+mv_at = [i for i, (_, c) in enumerate(ssh_log()) if c.startswith("mv -f")]
 check("... and the name is given only after the sha256 is checked on the host",
-      [i for i, (_, c) in enumerate(ssh_log()) if "shasum" in c] < [i for i, (_, c) in enumerate(ssh_log()) if
-                                                                     c.startswith("mv -f")], str(ssh_log()))
+      sha_at and mv_at and max(sha_at) < min(mv_at), f"{sha_at} {mv_at}")
 check("... leaving no .part on the host", rfiles() == ["grux-eval/q4/gguf-m-Q4_K_M.gguf"], str(rfiles()))
 os.remove(rf)
 
@@ -704,6 +715,21 @@ os.environ.pop("FAKE_SSH_CUT")
 check("ssh hanging up mid-stream (exit 0, no rc line) is a failure, not a hang, says what ssh said, and leaves "
       "nothing named", r.startswith("failed:") and "ssh said: Connection to mac-host closed" in r and not os.path.exists(os.path.join(rhome, "grux-eval", "q4", "gguf-c.gguf"))
       and len(box.gets) == 2, f"{r} {rfiles()}")
+os.environ["FAKE_SSH_SHORT"] = "1"
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-h.gguf", bsha, HA)
+os.environ.pop("FAKE_SSH_SHORT")
+check("a stream the box finished but the host kept short of (rc=0 all the same) fails on the host's sha256, nothing "
+      "named", r.startswith("failed: sha256") and "ssh said" not in r and len(box.gets) == 2 and rfiles() == [],
+      f"{r} {rfiles()}")
+os.environ["FAKE_SSH_MV_SILENT"] = "1"
+box = Box(payload=big)
+r = g.fetch_gguf(box, "4b", here, "/w/gguf-m.gguf", bsha, HA)
+os.environ.pop("FAKE_SSH_MV_SILENT")
+check("a rename whose reply is lost is read back by its sha256, not streamed again",
+      r == "pulled me@mac-host:grux-eval/q4/gguf-m.gguf" and len(box.gets) == 1
+      and rfiles() == ["grux-eval/q4/gguf-m.gguf"], f"{r} {box.gets} {rfiles()}")
+os.remove(os.path.join(rhome, "grux-eval", "q4", "gguf-m.gguf"))
 os.environ["FAKE_SSH_GATE"] = "1"
 box = Box(payload=big)
 r = g.fetch_gguf(box, "4b", here, "/w/gguf-g.gguf", bsha, HA)
@@ -766,8 +792,22 @@ check("... and passes a reachable one, recording its free disk", ok_bad == base_
 PH.pull_host_floor = 1e18
 full_bad, _ = g.preflight(PH, fetch=fetch)
 check("... and refuses a host already under its floor (a box would score the GGUF and leave with it)",
-      [x for x in full_bad if x not in base_bad] and all("under its" in x for x in full_bad if x not in base_bad),
+      [x for x in full_bad if x not in base_bad] and all("plus its" in x for x in full_bad if x not in base_bad),
       str(full_bad))
+PH.tiers, PH.pull, PH.quant = ["4b"], ["4b"], {"4b": "Q4_K_M"}
+PH.pull_host = ""
+tier_bad, _ = g.preflight(PH, fetch=fetch)
+PH.pull_host = "me@mac-host"
+free_b = ok_facts["pull_host_free_gb"] * 1e9
+PH.pull_host_floor = free_b - 1e9   # over the floor by 1 GB: room for no 4B GGUF (2.71 GB)
+need_bad, _ = g.preflight(PH, fetch=fetch)
+PH.pull_host_floor = free_b - 5e9
+room_bad, _ = g.preflight(PH, fetch=fetch)
+check("... and refuses a host over its floor without room for the GGUF it will be sent (2.71 GB for a 4B Q4_K_M)",
+      [x for x in need_bad if x not in tier_bad] and all("need about 2.71 GB" in x for x in need_bad if x not in tier_bad)
+      and room_bad == tier_bad, f"{[x for x in need_bad if x not in tier_bad]} {[x for x in room_bad if x not in tier_bad]}")
+check("a GGUF other than Q4_K_M is sized as bf16 (errs toward refusing)",
+      g.gguf_estimate("4b", "Q8_0") == 3.5 * g.gguf_estimate("4b", "q4_k_m") == 3.5 * 2708804512)
 g.SSH = saved_ssh
 
 # --------------------------------------------------------------------------- 7. host refusal before any download
@@ -1080,6 +1120,22 @@ est = g.status(os.path.join(tr5, "4b"))
 check("--expect-sha: a rebuilt GGUF with other bytes stops the tier before its first scored case",
       st == "stopped" and calls == [] and est.get("stage") == "stopped" and "is not the expected" in est.get("why", "")
       and any("ollama rm" in c for c in eb.cmds), f"{st} {calls} {est}")
+check("... with the reason that nothing was kept when there is no --pull-host",
+      json.load(open(os.path.join(tr5, "4b", "gguf-manifest.json"))).get("gguf_download") == "not kept: no --pull-host")
+tr5b = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr5b, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr5b, "4b", "manifest.json"), "w"))
+TE.train_root, TE.pull, TE.pull_host, TE.pull_dir = tr5b, ["4b"], "me@mac-host", "q4"
+kept_names, real_fetch = [], g.fetch_gguf
+g.fetch_gguf = lambda *x, **k: (kept_names.append(k.get("name")), "pulled me@mac-host:q4/" + str(k.get("name")))[1]
+calls[:] = []
+st = g.run_tier(ConvertFails(), Perfect(), "4b", TE, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+g.fetch_gguf = real_fetch
+est = g.status(os.path.join(tr5b, "4b"))
+check("... and with --pull-host the bytes that did not reproduce go to the host under a mismatch name, still unscored",
+      st == "stopped" and calls == [] and kept_names == ["g.mismatch-000000000000.gguf"]
+      and est.get("gguf_download", "").startswith("pulled me@mac-host:q4/g.mismatch-"), f"{st} {calls} {kept_names} {est}")
+TE.pull, TE.pull_host = [], ""
 tr6 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr6, "4b"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr6, "4b", "manifest.json"), "w"))
@@ -1095,12 +1151,22 @@ TP = argparse.Namespace(train_root=tr7, quant={"4b": "Q4_K_M"}, serial_chat=[], 
                         pull_host="me@mac-host", pull_dir="q4")
 order, real_fetch = [], g.fetch_gguf
 answers = ["pulled me@mac-host:q4/g.gguf"]
-g.fetch_gguf = lambda *x: (order.append("fetch"), answers.pop(0) if answers else "pulled again")[1]
-g.evaluate = lambda *x: (order.append("evaluate"), "scored")[1]
+g.fetch_gguf = lambda *x, **k: (order.append("fetch"), answers.pop(0) if answers else "pulled again")[1]
+
+
+def evaluate_reads(*x):
+    order.append("evaluate")
+    seen.append(json.load(open(os.path.join(x[2], "gguf-manifest.json"))).get("gguf_download"))
+    return stage_is[0]
+
+
+seen, stage_is = [], ["scored"]
+g.evaluate = evaluate_reads
 st = g.run_tier(ConvertFails(), Perfect(), "4b", TP, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
 fin = g.status(os.path.join(tr7, "4b"))
-check("with --pull-host the GGUF goes to the host before scoring, once", order == ["fetch", "evaluate"] and st == "scored"
-      and fin.get("gguf_download") == "pulled me@mac-host:q4/g.gguf", f"{order} {st} {fin}")
+check("with --pull-host the GGUF goes to the host before scoring, once, and is on the record before scoring starts",
+      order == ["fetch", "evaluate"] and st == "scored" and seen == ["pulled me@mac-host:q4/g.gguf"]
+      and fin.get("gguf_download") == "pulled me@mac-host:q4/g.gguf", f"{order} {st} {seen} {fin}")
 tr8 = tempfile.mkdtemp()
 os.makedirs(os.path.join(tr8, "4b"))
 json.dump({"tag": "grux-m"}, open(os.path.join(tr8, "4b", "manifest.json"), "w"))
@@ -1111,6 +1177,17 @@ fin = g.status(os.path.join(tr8, "4b"))
 check("... and a failed early pull is tried again once the tier is scored, the status still written last",
       order == ["fetch", "evaluate", "fetch"] and fin.get("stage") == "scored"
       and fin.get("gguf_download") == "pulled me@mac-host:q4/g.gguf", f"{order} {fin}")
+tr9 = tempfile.mkdtemp()
+os.makedirs(os.path.join(tr9, "4b"))
+json.dump({"tag": "grux-m"}, open(os.path.join(tr9, "4b", "manifest.json"), "w"))
+TP.train_root, order[:], stage_is[0] = tr9, [], "killed"
+answers[:] = ["failed: sha256 0123456789ab on me@mac-host, f44dc3588dc6 on the box (attempt 2 of 2)"]
+st = g.run_tier(ConvertFails(), Perfect(), "4b", TP, {"library": {}, "modelfile": {"4b": mf}}, {}, root)
+man9 = json.load(open(os.path.join(tr9, "4b", "gguf-manifest.json")))
+check("... and a tier killed after a failed early pull keeps that failure as the reason, no second pull",
+      st == "killed" and order == ["fetch", "evaluate"] and man9.get("gguf_download", "").startswith("failed: sha256"),
+      f"{st} {order} {man9.get('gguf_download')}")
+stage_is[0] = "scored"
 g.fetch_gguf = real_fetch
 g.build_tier, g.check_import, g.probe, g.evaluate, g.serial_chat = saved_fns
 

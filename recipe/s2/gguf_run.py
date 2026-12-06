@@ -293,11 +293,12 @@ def preflight(a, fetch=default_fetch):
     if getattr(a, "pull_host", ""):   # $0 now, before a box: an unreachable host after scoring loses the GGUF with it
         free, why = host_free(a.pull_host, a.pull_dir)
         floor = getattr(a, "pull_host_floor", train_run.DISK_FLOOR)
+        need = sum(gguf_estimate(t, a.quant.get(t, "Q4_K_M")) for t in a.tiers if t in a.pull)
         if free is None:
             bad.append(f"--pull-host: {why}")
-        elif free <= floor:   # no GGUF could land there: the box would score it and leave with it
-            bad.append(f"--pull-host: {a.pull_host}:{a.pull_dir} has {free / 1e9:.2f} GB free, under its "
-                       f"{floor / 1e9:g} GB floor")
+        elif free < need + floor:   # the pull would be skipped after the box scored: the GGUF would leave with the box
+            bad.append(f"--pull-host: {a.pull_host}:{a.pull_dir} has {free / 1e9:.2f} GB free; the pulls need about "
+                       f"{need / 1e9:.2f} GB plus its {floor / 1e9:g} GB floor")
         else:
             facts["pull_host_free_gb"] = round(free / 1e9, 2)
     if not a.meter or not os.path.exists(a.meter):
@@ -459,6 +460,16 @@ def on_gpu_whole(client, model):
     return ps.get("size_vram", 0) >= ps.get("size", 1), {k: ps.get(k) for k in ("size", "size_vram")}
 
 
+# Q4_K_M GGUF bytes per tier, the same for every adapter on a base (gguf_bytes in every gguf-manifest.json of
+# train-v3-20261116, train-r4-20261123, train-r5-20261128 and the gate1 runs). Any other quant is sized as bf16, the
+# largest (the 4B merged weights are 9.32 GB, 3.44 times its Q4_K_M), so preflight errs toward refusing.
+Q4_K_M_BYTES = {"2b": 1274396672, "4b": 2708804512, "9b": 5629109184, "pro": 21166758272}
+
+
+def gguf_estimate(tier, quant):
+    return Q4_K_M_BYTES.get(tier, 0) * (1.0 if quant.upper() == "Q4_K_M" else 3.5)
+
+
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=30",
        "-o", "ServerAliveCountMax=4"]   # the self-test points this at a local stand-in
 
@@ -487,14 +498,22 @@ def host_free(host, d):
     return int(f[3]) * 1024, ""
 
 
-def fetch_to_host(box, remote, sha, size, a, attempts=2):
+def host_sha(host, path):
+    """The sha256 of `path` on `host`, or "" when it cannot be read."""
+    q = shlex.quote(path)
+    rc, got = host_sh(host, f"(shasum -a 256 {q} 2>/dev/null || sha256sum {q}) | cut -d' ' -f1", timeout=1800)
+    got = got.strip()
+    return got if rc == 0 and len(got) == 64 else ""
+
+
+def fetch_to_host(box, remote, sha, size, a, attempts=2, name=None):
     """Stream the GGUF from the box to --pull-host over ssh, check its sha256 there, and only then give it its name.
     The bytes pass through this machine in a pipe and are never written to its disk (2026-12-06: this MacBook had
     9 GiB free against its 20 GB floor, and the Mac check runs on the Mini anyway). The host keeps its own floor,
     --pull-host-floor-gb (default the same 20 GB)."""
     host, d = a.pull_host, a.pull_dir
     floor = getattr(a, "pull_host_floor", train_run.DISK_FLOOR)
-    dest = f"{d.rstrip('/')}/{os.path.basename(remote)}"
+    dest = f"{d.rstrip('/')}/{name or os.path.basename(remote)}"
     part, q = dest + ".part", shlex.quote
     if len(sha or "") != 64 or any(c not in "0123456789abcdef" for c in sha):   # "" would equal an unread "" there
         return f"failed: no sha256 from the box ({sha!r:.20})"
@@ -529,12 +548,10 @@ def fetch_to_host(box, remote, sha, size, a, attempts=2):
             out.seek(0)
             said = out.read().decode(errors="replace").strip().splitlines()
         if err is None:   # the bytes on the host are the only proof: a cut or gated ssh leaves a short or no .part
-            rc, got = host_sh(host, f"(shasum -a 256 {q(part)} 2>/dev/null || sha256sum {q(part)}) | cut -d' ' -f1",
-                              timeout=1800)
-            got = got.strip()
-            if rc == 0 and got == sha:
+            got = host_sha(host, part)
+            if got == sha:
                 rc, mv = host_sh(host, f"mv -f {q(part)} {q(dest)}", timeout=120)
-                if rc == 0:
+                if rc == 0 or host_sha(host, dest) == sha:   # a reply lost after the rename is not a failed rename
                     return f"pulled {host}:{dest}"
                 err = f"mv on {host}: {mv[-160:]}"
             else:
@@ -546,7 +563,7 @@ def fetch_to_host(box, remote, sha, size, a, attempts=2):
     return last
 
 
-def fetch_gguf(box, tier, tier_dir, remote, sha, a):
+def fetch_gguf(box, tier, tier_dir, remote, sha, a, name=None):
     """Bring the GGUF here only for a tier named in --pull (a Mac's own latency and memory check of a finalist), and
     only when the disk allows (size plus train_run.DISK_FLOOR). With --pull-host it goes to that machine instead
     and never touches this disk. Every score, held-out local included, is the box's."""
@@ -557,7 +574,7 @@ def fetch_gguf(box, tier, tier_dir, remote, sha, a):
             code, size = box.sh(f"stat -c %s {remote}", timeout=60)
             if code != 0 or not size.strip().isdigit():
                 return "skipped: size unreadable"
-            return fetch_to_host(box, remote, sha, int(size), a)
+            return fetch_to_host(box, remote, sha, int(size), a, name=name)
         except Exception as e:
             return f"failed: {type(e).__name__}: {str(e)[:160]}"
     dest = os.path.join(tier_dir, os.path.basename(remote))
@@ -683,7 +700,13 @@ def run_tier(box, client, tier, a, facts, host_info, root):
         if built["gguf_sha256"] != want:
             log(f"{tier}: STOPPED before scoring: GGUF sha256 {built['gguf_sha256'][:12] or 'unread'} is not the "
                 f"expected {want[:12]}", root)
-            set_status(tier_dir, "stopped", f"gguf sha256 {built['gguf_sha256'] or 'unread'} is not the expected {want}")
+            kept = "not kept: no --pull-host"
+            if getattr(a, "pull_host", "") and tier in a.pull:   # the bytes that did not reproduce, kept to diff
+                kept = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a, name=os.path.basename(
+                    built["gguf"]).replace(".gguf", f".mismatch-{built['gguf_sha256'][:12]}.gguf"))
+            update_manifest(tier_dir, gguf_download=kept)
+            set_status(tier_dir, "stopped", f"gguf sha256 {built['gguf_sha256'] or 'unread'} is not the expected {want}",
+                       gguf_download=kept)
             box.sh(f"ollama rm {model}; rm -rf /workspace/gguf", timeout=600)
             return "stopped"
         log(f"{tier}: GGUF sha256 {want[:12]} is the expected one", tier_dir)
@@ -691,6 +714,7 @@ def run_tier(box, client, tier, a, facts, host_info, root):
     if getattr(a, "pull_host", "") and tier in a.pull:   # to the host now, before the hours of scoring: a gated or cut
         early = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a)   # ssh then still leaves the
         log(f"{tier}: GGUF {early} (before scoring)", tier_dir)                               # end-of-tier pull to retry
+        update_manifest(tier_dir, gguf_download=early)   # on the record now: a box lost while scoring keeps it
     why = check_import(client, model, facts["modelfile"][tier], quant)
     info, why_not = probe(client, model + ":latest")   # probe matches /api/tags names exactly
     whole, ps = on_gpu_whole(client, model)   # loaded by the probe at 4,096 tokens
@@ -703,9 +727,12 @@ def run_tier(box, client, tier, a, facts, host_info, root):
     stage = evaluate(client, model, tier_dir, mlx_tag, a, tier)
     if stage == "scored" and tier in a.serial_chat:
         serial_chat(client, model, tier_dir)   # a box lost here leaves the tier unfinished: a new box redoes it
-    pulled = (early if early and early.startswith("pulled ") else
-              fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a) if stage == "scored"
-              else f"not pulled: the tier is {stage}")
+    if early and early.startswith("pulled "):
+        pulled = early
+    elif stage == "scored":
+        pulled = fetch_gguf(box, tier, tier_dir, built["gguf"], built["gguf_sha256"], a)
+    else:   # a failed early pull stays the reason, not "the tier is killed"
+        pulled = early or f"not pulled: the tier is {stage}"
     open(os.path.join(tier_dir, f"Modelfile.{model}"), "w").write(
         facts["modelfile"][tier].replace("{gguf}", "./" + os.path.basename(built["gguf"])))
     update_manifest(tier_dir, gguf_download=pulled)
@@ -1122,6 +1149,9 @@ def parse_args(argv=None):
             ap.error(f"--expect-sha {part!r}: want tier=<64 hex>, tiers {list(TIERS)}")
         sha_of[k] = v
     a.expect_sha = sha_of
+    idle = [k for k in sha_of if k not in a.tiers]
+    if idle:
+        ap.error(f"--expect-sha names {idle}, which --tiers {a.tiers} does not run: it would check nothing")
     if a.pull_host_floor_gb < 0:
         ap.error("--pull-host-floor-gb is free disk to keep, not negative")
     a.pull_host_floor = a.pull_host_floor_gb * 1e9
